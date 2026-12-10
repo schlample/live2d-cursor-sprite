@@ -1,0 +1,141 @@
+{
+    "name":  "DeepSeek 大肥鱼 (Banana 3 完整拆层 + 铁盆专武)",
+    "source_model":  "gemini-nano-banana-3-web",
+    "canvas_size":  512,
+    "display_size":  152,
+    "hotspot":  [
+                    0.16,
+                    0.14
+                ],
+    "pointer_mode":  "mini_arrow",
+    "layers":  [
+                   {
+                       "id":  "tail",
+                       "role":  "tail",
+                       "file":  "tail.png",
+                       "z_order":  10,
+                       "pivot":  [
+                                     0.54785156,
+                                     0.82714844
+                                 ],
+                       "offset":  [
+                                      0.0,
+                                      0.0
+                                  ],
+                       "spring_stiffness":  115.0,
+                       "spring_damping":  9.0,
+                       "motion_scale":  1.45
+                   },
+                   {
+                       "id":  "back_hair",
+                       "role":  "back_hair",
+                       "file":  "back_hair.png",
+                       "z_order":  15,
+                       "pivot":  [
+                                     0.51171875,
+                                     0.27685547
+                                 ],
+                       "offset":  [
+                                      0.0,
+                                      0.0
+                                  ],
+                       "spring_stiffness":  120.0,
+                       "spring_damping":  10.5,
+                       "motion_scale":  1.25
+                   },
+                   {
+                       "id":  "body",
+                       "role":  "body",
+                       "file":  "body.png",
+                       "z_order":  20,
+                       "pivot":  [
+                                     0.5029297,
+                                     0.8510742
+                                 ],
+                       "offset":  [
+                                      0.0,
+                                      0.0
+                                  ],
+                       "spring_stiffness":  195.0,
+                       "spring_damping":  16.0,
+                       "motion_scale":  0.7
+                   },
+                   {
+                       "id":  "head",
+                       "role":  "head",
+                       "file":  "head_idle.png",
+                       "z_order":  30,
+                       "pivot":  [
+                                     0.5053711,
+                                     0.5102539
+                                 ],
+                       "offset":  [
+                                      0.0,
+                                      0.0
+                                  ],
+                       "spring_stiffness":  175.0,
+                       "spring_damping":  14.0,
+                       "motion_scale":  0.85
+                   },
+                   {
+                       "id":  "bowl",
+                       "role":  "bowl",
+                       "file":  "bowl.png",
+                       "z_order":  50,
+                       "pivot":  [
+                                     0.51416016,
+                                     0.32470703
+                                 ],
+                       "offset":  [
+                                      0.0,
+                                      0.0
+                                  ],
+                       "spring_stiffness":  150.0,
+                       "spring_damping":  10.0,
+                       "motion_scale":  1.2
+                   },
+                   {
+                       "id":  "spoon",
+                       "role":  "spoon",
+                       "file":  "spoon.png",
+                       "z_order":  60,
+                       "pivot":  [
+                                     0.8251953,
+                                     0.33642578
+                                 ],
+                       "offset":  [
+                                      0.0,
+                                      0.0
+                                  ],
+                       "spring_stiffness":  320.0,
+                       "spring_damping":  16.0,
+                       "motion_scale":  0.6
+                   }
+               ],
+    "head_variants":  {
+                          "bonk":  "head_bonk.png",
+                          "panic":  "head_panic.png",
+                          "smug":  "head_smug.png",
+                          "loading":  "head_loading.png",
+                          "blink":  "head_blink.png",
+                          "angry":  "head_angry.png",
+                          "laugh":  "head_laugh.png",
+                          "idle":  "head_idle.png"
+                      },
+    "body_variants":  {
+                          "sleep":  "body_sleep.png",
+                          "hold_bowl":  "body_hold_bowl.png",
+                          "eat":  "body_eat.png"
+                      },
+    "peek_poses":  {
+                       "sulk_back":  "sulk_back.png",
+                       "idle_yawn":  "idle_yawn.png",
+                       "up":  "peek_up.png",
+                       "idle_comb":  "idle_comb.png",
+                       "side":  "peek_side.png",
+                       "sleep_flat":  "sleep_flat.png",
+                       "tease_tongue":  "tease_tongue.png",
+                       "baby_whale":  "baby_whale.png",
+                       "down":  "peek_down.png"
+                   }
+}

@@ -1,0 +1,5 @@
+/target/
+/dist/
+/.fat_fish_data/
+.env
+*.log
