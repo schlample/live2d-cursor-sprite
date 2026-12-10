@@ -97,6 +97,11 @@ impl MageRenderer {
 
         let img_origin_x = ANCHOR_X - skin.hotspot_px[0];
         let img_origin_y = ANCHOR_Y - skin.hotspot_px[1];
+        let root = state.compute_root_pose_iter(skin.layers.iter().map(|l| &l.spec));
+        let root_px = img_origin_x + root.pivot_norm[0] * skin.display_size as f32;
+        let root_py = img_origin_y + root.pivot_norm[1] * skin.display_size as f32;
+        let neck_px = img_origin_x + root.neck_pivot_norm[0] * skin.display_size as f32;
+        let neck_py = img_origin_y + root.neck_pivot_norm[1] * skin.display_size as f32;
 
         // -1. 1000-Bonk Golden Merit Halo ("功德圆满·旋转金光佛轮") radiating behind her head!
         if state.use_merit_halo {
@@ -108,16 +113,14 @@ impl MageRenderer {
         if let Some((peek_key, flip_x)) = state.active_peek_spec() {
             if let Some(peek_pm) = skin.peek_poses.get(peek_key) {
                 let pose = state.peek_render_pose();
-                let cx = img_origin_x + skin.display_size as f32 * 0.5;
-                let cy = img_origin_y + skin.display_size as f32 * 0.55;
                 let base_scale = skin.display_size as f32 / peek_pm.width().max(1) as f32;
                 let sx = if flip_x { -pose.scale_x } else { pose.scale_x };
                 let xform = Transform::from_scale(base_scale, base_scale)
                     .post_translate(img_origin_x, img_origin_y)
-                    .post_translate(-cx, -cy)
+                    .post_translate(-root_px, -root_py)
                     .post_scale(sx, pose.scale_y)
                     .post_rotate(pose.angle_deg)
-                    .post_translate(cx + pose.dx, cy + pose.dy)
+                    .post_translate(root_px + pose.dx, root_py + pose.dy)
                     .post_scale(s, s);
                 let paint = PixmapPaint {
                     opacity: 1.0,
@@ -134,7 +137,8 @@ impl MageRenderer {
             let head_candidates = state.preferred_head_variants();
             let body_candidates = state.preferred_body_variants();
 
-            // 1. Composite all Banana 3 layered PNGs in z-order with per-layer spring physics
+            // 1. Composite all Banana 3 layered PNGs in z-order using strict 2-level hierarchy:
+            //    Local Joint -> Shared Neck Pivot (for Head/BackHair/Hat/Bowl/Spoon) -> Unified Root Pivot -> HiDPI!
             for (idx, layer) in skin.layers.iter().enumerate() {
                 let pose = state.compute_layer_pose(idx, &layer.spec);
                 if pose.opacity < 0.02 {
@@ -172,13 +176,35 @@ impl MageRenderer {
                 };
 
                 let base_scale = skin.display_size as f32 / src_pixmap.width().max(1) as f32;
-                let xform = Transform::from_scale(base_scale, base_scale)
+                let mut xform = Transform::from_scale(base_scale, base_scale)
                     .post_translate(img_origin_x + off_x, img_origin_y + off_y)
                     .post_translate(-px, -py)
                     .post_scale(pose.scale_x, pose.scale_y)
                     .post_rotate(pose.angle_deg)
-                    .post_translate(px + pose.dx, py + pose.dy)
-                    .post_scale(s, s);
+                    .post_translate(px + pose.dx, py + pose.dy);
+
+                if !state.is_world_space_bowl_throw(layer.spec.role) {
+                    if matches!(
+                        layer.spec.role,
+                        LayerRole::Head
+                            | LayerRole::BackHair
+                            | LayerRole::Hat
+                            | LayerRole::Bowl
+                            | LayerRole::Spoon
+                    ) {
+                        xform = xform
+                            .post_translate(-neck_px, -neck_py)
+                            .post_rotate(root.head_nod_deg)
+                            .post_translate(neck_px, neck_py);
+                    }
+                    xform = xform
+                        .post_translate(-root_px, -root_py)
+                        .post_scale(root.scale_x, root.scale_y)
+                        .post_rotate(root.angle_deg)
+                        .post_translate(root_px + root.dx, root_py + root.dy);
+                }
+
+                xform = xform.post_scale(s, s);
 
                 let paint = PixmapPaint {
                     opacity: pose.opacity,
@@ -950,5 +976,82 @@ impl MageRenderer {
                 }
             }
         }
+    }
+}
+
+#[cfg(all(test, feature = "embed-fat-fish"))]
+mod tests {
+    use super::*;
+    use crate::context::{AppContext, ScheduleAlert};
+    use crate::state::{InputSnapshot, RoamState, RoamSubPose};
+
+    #[test]
+    fn hierarchical_rigging_stress_renders_seamlessly() {
+        let skin = LoadedSkin::load_embedded_fat_fish(None).expect("加载内嵌皮肤失败");
+        let specs: Vec<_> = skin.layers.iter().map(|l| l.spec.clone()).collect();
+        let mut renderer = MageRenderer::new();
+
+        // Stress Test 1: Window-top PerchStroll walking right (horizontally flipped + bouncy waddle)
+        let mut st_roam = MageEngineState::new(specs.len());
+        st_roam.set_environment(1.0, [0, 0, 1920, 1080], Some([200, 900, 200]));
+        st_roam.roam_state = RoamState::PerchStroll {
+            x: 450.0,
+            y: 89.0,
+            dir: 1.0,
+            phase_timer: 3.0,
+            sub_pose: RoamSubPose::Walk,
+        };
+        for _ in 0..25 {
+            st_roam.update(
+                &InputSnapshot {
+                    cursor_x: 500,
+                    cursor_y: 500,
+                    left_down: false,
+                    right_down: false,
+                    middle_down: false,
+                    scroll_delta: 0.0,
+                    os_cursor: OsCursorKind::Arrow,
+                    keystrokes: 0,
+                    app_context: AppContext::Coding,
+                    is_late_night: false,
+                    schedule_alert: ScheduleAlert::None,
+                    focus_pos: None,
+                },
+                &specs,
+                0.016,
+            );
+        }
+        renderer.render(&skin, &st_roam);
+        let _ = renderer.pixmap().save_png("target/_verify_roam_walk.png");
+
+        // Stress Test 2: Extreme 12.5 deg dizzy tilt + 1.42x zoom + worn steel bowl on head
+        let mut st_dizzy = MageEngineState::new(specs.len());
+        st_dizzy.dizzy_timer = 1.5;
+        st_dizzy.find_zoom_spring.value = 1.42;
+        st_dizzy.force_bowl_preview = true;
+        st_dizzy.bowl_drop_spring.value = 1.0;
+        st_dizzy.time = 0.105; // sin(time * 15) ≈ +1.0 -> full +12.5 deg tilt!
+        for _ in 0..15 {
+            st_dizzy.update(
+                &InputSnapshot {
+                    cursor_x: 500,
+                    cursor_y: 500,
+                    left_down: false,
+                    right_down: false,
+                    middle_down: false,
+                    scroll_delta: 0.0,
+                    os_cursor: OsCursorKind::Arrow,
+                    keystrokes: 0,
+                    app_context: AppContext::Coding,
+                    is_late_night: false,
+                    schedule_alert: ScheduleAlert::None,
+                    focus_pos: None,
+                },
+                &specs,
+                0.016,
+            );
+        }
+        renderer.render(&skin, &st_dizzy);
+        let _ = renderer.pixmap().save_png("target/_verify_dizzy_zoom.png");
     }
 }

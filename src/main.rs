@@ -1381,6 +1381,7 @@ fn update_bowl_top_offset(
     skin: &LoadedSkin,
     layer_specs: &[mage_cursor::skin::LayerSpec],
 ) {
+    engine.feet_offset_y = (0.87 - skin.manifest.hotspot[1]) * skin.display_size as f32;
     if let Some(bowl_spec) = layer_specs.iter().find(|l| l.role == LayerRole::Bowl) {
         let bx = (bowl_spec.pivot[0] - skin.manifest.hotspot[0]) * skin.display_size as f32;
         let by =

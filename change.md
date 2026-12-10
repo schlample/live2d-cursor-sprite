@@ -505,3 +505,14 @@
   - Rewrote `README.md` with full feature documentation, preview embeds, build/pack commands, and hotkey/safety references for the public GitHub repository.
   - Initialized local Git repository aligned cleanly onto remote `origin/main` initial `LICENSE` commit (`e592830`), verified zero secrets or build artifacts staged, committed, and pushed fast-forward to `origin/main`.
 
+## 2026-12-10 17:14
+- **User Bug Report**: Reported that during 45s window-top roaming, the character's head and body looked detached ("像头脑分离了，触发恐怖谷了").
+- **Root Cause**:
+  - Whole-body tilt (`tilt_spring`) and whole-body scale (`squash`, `find_zoom`, `wall_squash`) were previously applied separately around each layer's own `pivot` (`body` around feet `y=0.851`, `head` around neck `y=0.510`, `back_hair` around crown `y=0.277`), causing the collar/body to swing laterally out from beneath the head during roaming wobble or dizzy tilt.
+  - `query_roam_perch_rail` also subtracted hardcoded physical pixel offsets (`-52`/`-64`) without scaling by `display_size` or `dpi_scale`, and walking right did not flip horizontal facing.
+- **Fix & Verification**:
+  - Refactored `src/state.rs` and `src/renderer.rs` into a strict 2-level hierarchical 2D rig: `Local Joint -> Shared Neck Pivot (Head/BackHair/Hat/worn Bowl/Spoon) -> Unified Character Root Pivot (Body feet)` with zero independent head translation, smooth horizontal turn flip (`roam_flip_spring`), and gentler chibi waddle gait (`±2.6°`, `3.8px` bounce).
+  - Updated `src/cursor_sys.rs` & `src/main.rs` so `query_roam_perch_rail` returns the exact physical ledge surface `surface_y` and `MageEngineState` offsets by `feet_offset_y * dpi_scale` for flush footing at any display size & DPI.
+  - Added stress-test render unit test `renderer::tests::hierarchical_rigging_stress_renders_seamlessly` (5/5 tests passed, 0 warnings) and visually inspected both `_verify_roam_walk.png` and `_verify_dizzy_zoom.png`, confirming seamless sub-pixel neck/hair/bowl alignment.
+  - Rebuilt standalone Release binary & zip package, and pushed fix commit to `origin/main`.
+

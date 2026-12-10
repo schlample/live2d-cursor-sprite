@@ -165,6 +165,24 @@ pub struct LayerPose {
     pub opacity: f32,
 }
 
+/// Unified whole-character root transform (feet pivot) + shared neck-joint nod angle.
+/// Applying `RootPose` as the outer parent transform to ALL layers guarantees mathematically
+/// zero head-neck-body-hair separation under arbitrary tilt, bounce, zoom, squash, or horizontal flip!
+#[derive(Debug, Clone, Copy)]
+pub struct RootPose {
+    pub dx: f32,
+    pub dy: f32,
+    pub angle_deg: f32,
+    pub scale_x: f32,
+    pub scale_y: f32,
+    /// Normalized [0..1] character root pivot (Body feet pivot, e.g. [0.503, 0.851])
+    pub pivot_norm: [f32; 2],
+    /// Normalized [0..1] neck pivot (Head neck joint, e.g. [0.505, 0.510])
+    pub neck_pivot_norm: [f32; 2],
+    /// Unified small neck nod angle shared identically by Head, BackHair, Hat, worn Bowl & Spoon
+    pub head_nod_deg: f32,
+}
+
 pub struct InputSnapshot {
     pub cursor_x: i32,
     pub cursor_y: i32,
@@ -261,6 +279,9 @@ pub struct MageEngineState {
     pub roam_enabled: bool,
     pub roam_state: RoamState,
     roam_manual_grace: f32,
+    roam_flip_spring: Spring1D,
+    /// Logical vertical offset (px at 96 DPI) from hotspot anchor down to bottom of feet
+    pub feet_offset_y: f32,
 
     /// Shake-to-Find zoom + dizziness ("晕船啦~") & Screen-Edge high-speed crash squash ("咚！")
     pub dizzy_timer: f32,
@@ -397,6 +418,8 @@ impl MageEngineState {
             roam_enabled: true,
             roam_state: RoamState::Attached,
             roam_manual_grace: 0.0,
+            roam_flip_spring: Spring1D::new(1.0),
+            feet_offset_y: 111.0,
             dizzy_timer: 0.0,
             dizzy_cooldown: 0.0,
             find_zoom_spring: Spring1D::new(1.0),
@@ -604,15 +627,18 @@ impl MageEngineState {
 
     /// Hop off the cursor onto the foreground window's top titlebar (or taskbar top ledge) right now!
     pub fn trigger_roam_now(&mut self, manual: bool) {
-        let Some([min_x, max_x, perch_y]) = self.roam_rail else {
+        let Some([min_x, max_x, surface_y]) = self.roam_rail else {
             return;
         };
         if max_x <= min_x || matches!(self.rage_phase, RagePhase::Stomping | RagePhase::ThrowingBowl)
         {
             return;
         }
-        let target_x = (self.last_x).clamp(min_x as f32, max_x as f32);
-        let target_y = perch_y as f32;
+        let center_x_off = self.bowl_top_offset[0] * self.dpi_scale;
+        let clamp_min = min_x as f32 - center_x_off;
+        let clamp_max = (max_x as f32 - center_x_off).max(clamp_min);
+        let target_x = self.last_x.clamp(clamp_min, clamp_max);
+        let target_y = surface_y as f32 - self.feet_offset_y * self.dpi_scale;
         self.roam_manual_grace = if manual { 1.1 } else { 0.0 };
         self.roam_state = RoamState::HoppingToPerch {
             start_x: self.last_x,
@@ -1719,17 +1745,21 @@ impl MageEngineState {
                 if mouse_woke || !self.roam_enabled {
                     self.start_roam_dash_back(x, y);
                 } else {
-                    if let Some([min_x, max_x, perch_y]) = self.roam_rail {
-                        // Smoothly track window if it moves slightly, or clamp along titlebar rail
-                        y += (perch_y as f32 - y) * (1.0 - (-8.0 * dt).exp());
+                    if let Some([min_x, max_x, surface_y]) = self.roam_rail {
+                        // Keep feet flush on the exact physical window top border / taskbar ledge at any DPI & size
+                        let center_x_off = self.bowl_top_offset[0] * self.dpi_scale;
+                        let clamp_min = min_x as f32 - center_x_off;
+                        let clamp_max = (max_x as f32 - center_x_off).max(clamp_min);
+                        let target_y = surface_y as f32 - self.feet_offset_y * self.dpi_scale;
+                        y += (target_y - y) * (1.0 - (-8.0 * dt).exp());
                         if sub_pose == RoamSubPose::Walk {
                             let walk_spd = 52.0 * self.dpi_scale;
                             x += dir * walk_spd * dt;
-                            if x <= min_x as f32 {
-                                x = min_x as f32;
+                            if x <= clamp_min {
+                                x = clamp_min;
                                 dir = 1.0;
-                            } else if x >= max_x as f32 {
-                                x = max_x as f32;
+                            } else if x >= clamp_max {
+                                x = clamp_max;
                                 dir = -1.0;
                             }
                             if self.baby_whale_mode {
@@ -2128,12 +2158,23 @@ impl MageEngineState {
             }
         }
 
+        let target_roam_flip = match self.roam_state {
+            RoamState::PerchStroll { dir, .. } => {
+                if dir > 0.0 {
+                    -1.0
+                } else {
+                    1.0
+                }
+            }
+            _ => 1.0,
+        };
+        self.roam_flip_spring.step(target_roam_flip, 280.0, 22.0, dt);
+
         let roam_walk_tilt = match self.roam_state {
             RoamState::PerchStroll {
-                dir,
                 sub_pose: RoamSubPose::Walk,
                 ..
-            } => (self.time * 9.5).sin() * 5.5 + dir * 3.0,
+            } => (self.time * 6.8).sin() * 2.6,
             _ => 0.0,
         };
 
@@ -2481,10 +2522,10 @@ impl MageEngineState {
             }
             return Some(("sulk_back", false));
         }
-        if let RoamState::PerchStroll { sub_pose, .. } = self.roam_state {
+        if let RoamState::PerchStroll { dir, sub_pose, .. } = self.roam_state {
             match sub_pose {
                 RoamSubPose::PeerDown => return Some(("down", false)),
-                RoamSubPose::CombHair => return Some(("idle_comb", false)),
+                RoamSubPose::CombHair => return Some(("idle_comb", dir > 0.0)),
                 _ => {}
             }
         }
@@ -2618,6 +2659,23 @@ impl MageEngineState {
                 opacity: 1.0,
             };
         }
+        if matches!(
+            self.roam_state,
+            RoamState::PerchStroll {
+                sub_pose: RoamSubPose::PeerDown,
+                ..
+            }
+        ) {
+            let breath_y = (self.time * 2.4).sin() * 1.6;
+            return LayerPose {
+                dx: 0.0,
+                dy: 12.0 + breath_y,
+                angle_deg: 0.0,
+                scale_x: zoom * wx,
+                scale_y: zoom * wy,
+                opacity: 1.0,
+            };
+        }
         let breath_y = (self.time * 2.8).sin() * 2.2;
         let sq_y = self.squash_spring.value.clamp(0.88, 1.12);
         let sq_x = (2.0 - sq_y).clamp(0.88, 1.12);
@@ -2632,7 +2690,33 @@ impl MageEngineState {
         }
     }
 
-    pub fn compute_layer_pose(&self, idx: usize, spec: &LayerSpec) -> LayerPose {
+    /// Whether this layer renders directly in world/screen space bypassing the character root hierarchy
+    /// (currently ONLY the hurled 4.37x steel bowl after it leaves her hands during `ThrowingBowl`).
+    pub fn is_world_space_bowl_throw(&self, role: LayerRole) -> bool {
+        role == LayerRole::Bowl && self.rage_phase == RagePhase::ThrowingBowl
+    }
+
+    /// Compute the unified character root transform (feet pivot) and shared neck-joint nod angle
+    /// without any heap allocation.
+    pub fn compute_root_pose_iter<'a>(
+        &self,
+        layers: impl IntoIterator<Item = &'a LayerSpec>,
+    ) -> RootPose {
+        let mut pivot_norm = [0.503f32, 0.851f32];
+        let mut neck_pivot_norm = [0.505f32, 0.510f32];
+        let mut head_idx: Option<usize> = None;
+
+        for (i, spec) in layers.into_iter().enumerate() {
+            match spec.role {
+                LayerRole::Body => pivot_norm = spec.pivot,
+                LayerRole::Head => {
+                    neck_pivot_norm = spec.pivot;
+                    head_idx = Some(i);
+                }
+                _ => {}
+            }
+        }
+
         let breath_rate = if self.behavior == BehaviorState::Sleep {
             1.3
         } else {
@@ -2652,7 +2736,7 @@ impl MageEngineState {
                 ..
             }
         ) {
-            -((self.time * 9.5).sin().abs()) * 5.2
+            -((self.time * 6.8).sin().abs()) * 3.8
         } else {
             0.0
         };
@@ -2689,17 +2773,6 @@ impl MageEngineState {
             0.0
         };
 
-        let sec_rot = self
-            .layer_rot_springs
-            .get(idx)
-            .map(|s| s.value)
-            .unwrap_or(0.0);
-        let sec_y = self
-            .layer_y_springs
-            .get(idx)
-            .map(|s| s.value)
-            .unwrap_or(0.0);
-
         let puff_mul_x = if matches!(
             self.rage_phase,
             RagePhase::PuffedAngry | RagePhase::Stomping
@@ -2720,53 +2793,94 @@ impl MageEngineState {
         let zoom = self.find_zoom_spring.value.clamp(0.95, 1.55);
         let wx = self.wall_squash_x_spring.value.clamp(0.70, 1.30);
         let wy = self.wall_squash_y_spring.value.clamp(0.70, 1.30);
-
         let sq_y = (self.squash_spring.value * puff_mul_y).clamp(0.84, 1.20);
         let sq_x = ((2.0 - self.squash_spring.value) * puff_mul_x).clamp(0.86, 1.24);
         let baby_fallback_scale = if self.baby_whale_mode { 0.78 } else { 1.0 };
 
-        let mut dx = ibeam_dx + panic_shake;
-        let mut dy = breath_y + roam_bob + startled_hop + stomp_hop + scroll_lift + ibeam_dy;
-        let mut angle_deg = self.tilt_spring.value;
-        let mut scale_x = sq_x * baby_fallback_scale * zoom * wx;
-        let mut scale_y = sq_y * baby_fallback_scale * zoom * wy;
+        let facing = if self.is_detached_roaming() {
+            let v = self.roam_flip_spring.value.clamp(-1.0, 1.0);
+            if v.abs() < 0.12 {
+                if v >= 0.0 {
+                    0.12
+                } else {
+                    -0.12
+                }
+            } else {
+                v
+            }
+        } else {
+            1.0
+        };
+
+        let head_sec_rot = head_idx
+            .and_then(|i| self.layer_rot_springs.get(i))
+            .map(|s| s.value)
+            .unwrap_or(0.0);
+        let sleep_nod = if self.behavior == BehaviorState::Sleep
+            && self.rage_phase == RagePhase::Calm
+            && !self.is_detached_roaming()
+        {
+            4.5
+        } else {
+            0.0
+        };
+        let head_nod_deg =
+            (head_sec_rot * 0.16 + self.typing_beat_spring.value * 0.08 + sleep_nod)
+                .clamp(-4.5, 6.0);
+
+        RootPose {
+            dx: ibeam_dx + panic_shake,
+            dy: breath_y + roam_bob + startled_hop + stomp_hop + scroll_lift + ibeam_dy,
+            angle_deg: self.tilt_spring.value,
+            scale_x: facing * sq_x * baby_fallback_scale * zoom * wx,
+            scale_y: sq_y * baby_fallback_scale * zoom * wy,
+            pivot_norm,
+            neck_pivot_norm,
+            head_nod_deg,
+        }
+    }
+
+    /// Compute strictly-local joint physics relative to this layer's parent bone (`RootPose` / `Neck`).
+    /// Whole-body tilt, bounce, squash, zoom, and facing flip live in `compute_root_pose_iter` so
+    /// Body, Head, BackHair, and Bowl can NEVER separate!
+    pub fn compute_layer_pose(&self, idx: usize, spec: &LayerSpec) -> LayerPose {
+        let sec_rot = self
+            .layer_rot_springs
+            .get(idx)
+            .map(|s| s.value)
+            .unwrap_or(0.0);
+
+        let mut dx = 0.0f32;
+        let mut dy = 0.0f32;
+        let mut angle_deg = 0.0f32;
+        let mut scale_x = 1.0f32;
+        let mut scale_y = 1.0f32;
         let mut opacity = 1.0f32;
 
         match spec.role {
             LayerRole::Tail => {
-                angle_deg += sec_rot * 1.15;
-                dy += sec_y * 0.5;
+                // Soft wag around tail base only; zero translation gap from lower back
+                angle_deg = (sec_rot * 0.95).clamp(-15.0, 15.0);
             }
             LayerRole::BackHair | LayerRole::Cloak => {
-                angle_deg += sec_rot * 0.85;
-                dy += sec_y * 0.7;
+                // Subtle tip sway around hair crown (already inherits RootPose + neck nod!)
+                angle_deg = (sec_rot * 0.28).clamp(-4.0, 4.0);
             }
             LayerRole::Body => {
-                angle_deg += sec_rot * 0.2;
-                dy += sec_y * 0.25;
+                // Solid torso: 100% driven by RootPose
             }
             LayerRole::Head => {
-                dx += (self.vx * 0.002).clamp(-2.5, 2.5);
-                dy += sec_y * 0.45 + (self.vy * 0.0015).clamp(-2.0, 2.0);
-                angle_deg += sec_rot * 0.35 + self.typing_beat_spring.value * 0.12;
-                if self.behavior == BehaviorState::Sleep
-                    && self.rage_phase == RagePhase::Calm
-                    && !self.is_detached_roaming()
-                {
-                    dy += 2.5;
-                    angle_deg += 5.0;
-                }
+                // Zero offset from neck collar: driven strictly by RootPose + shared `head_nod_deg` around neck!
             }
             LayerRole::Hat => {
-                angle_deg += sec_rot * 1.1;
-                dy += sec_y * 0.9 - (sq_y - 1.0) * 14.0;
+                angle_deg = (sec_rot * 0.35).clamp(-4.5, 4.5);
                 if self.behavior == BehaviorState::Dash {
-                    angle_deg -= 6.0;
-                    dy += 1.5;
+                    angle_deg -= 3.5;
                 }
             }
             LayerRole::Bowl => {
                 if self.rage_phase == RagePhase::ThrowingBowl {
+                    // World-space 4-stage screen-slam throw (bypasses RootPose in renderer)
                     let t = self.rage_phase_timer;
                     if t < 0.14 {
                         let p = t / 0.14;
@@ -2812,13 +2926,13 @@ impl MageEngineState {
                         };
                     }
                 } else {
+                    // Worn on head: inherits RootPose + neck nod so it stays 100% locked onto her skull!
                     let drop = self.bowl_drop_spring.value;
                     let hit = self.bowl_hit_spring.value.clamp(-0.6, 1.0);
-                    dx += (self.vx * 0.002).clamp(-2.5, 2.5);
-                    dy += sec_y * 0.55 - (1.0 - drop) * 30.0 - (sq_y - 1.0) * 10.0 + hit * 4.5;
-                    angle_deg += sec_rot * 0.5 + (1.0 - drop) * -8.0 + hit * 5.0;
-                    scale_x = (sq_x * (1.0 + hit * 0.10)).clamp(0.86, 1.24) * zoom * wx;
-                    scale_y = (sq_y * (1.0 - hit * 0.11)).clamp(0.80, 1.16) * zoom * wy;
+                    dy = -(1.0 - drop) * 26.0 + hit * 4.0;
+                    angle_deg = (1.0 - drop) * -6.0 + hit * 3.5;
+                    scale_x = (1.0 + hit * 0.09).clamp(0.90, 1.15);
+                    scale_y = (1.0 - hit * 0.10).clamp(0.86, 1.12);
                     opacity = if self.force_bowl_preview {
                         1.0
                     } else {
@@ -2827,12 +2941,8 @@ impl MageEngineState {
                 }
             }
             LayerRole::Spoon => {
-                let swing = self.spoon_swing_spring.value.clamp(-42.0, 42.0);
-                dx = ibeam_dx + (self.vx * 0.002).clamp(-2.0, 2.0);
-                dy = breath_y * 0.5 + startled_hop * 0.5 + scroll_lift * 0.5 + ibeam_dy;
-                angle_deg = self.tilt_spring.value * 0.35 + swing;
-                scale_x = zoom;
-                scale_y = zoom;
+                // Inherits RootPose + neck nod so the rice paddle ALWAYS hits the exact bowl dome!
+                angle_deg = self.spoon_swing_spring.value.clamp(-42.0, 42.0);
                 opacity = if self.force_spoon_preview {
                     1.0
                 } else {
@@ -2840,15 +2950,10 @@ impl MageEngineState {
                 };
             }
             LayerRole::Wand => {
-                angle_deg = self.tilt_spring.value * 0.25 + self.wand_spring.value;
-                dy = breath_y * 0.4 + startled_hop * 0.5 + scroll_lift * 0.4 + ibeam_dy * 0.5;
-                dx = ibeam_dx * 0.5;
-                scale_x = zoom;
-                scale_y = zoom;
+                angle_deg = self.wand_spring.value;
             }
             LayerRole::Extra => {
-                angle_deg += sec_rot * 0.5;
-                dy += sec_y * 0.5;
+                angle_deg = (sec_rot * 0.35).clamp(-6.0, 6.0);
             }
         }
 

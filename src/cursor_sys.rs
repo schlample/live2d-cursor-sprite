@@ -492,26 +492,25 @@ mod win_impl {
             let mr = mi.rcMonitor;
             let wk = mi.rcWork;
 
-            // Floating window with headroom above its top border -> walk directly along the window's top frame!
-            if wr.top >= mr.top + 68 && wr.top <= wk.bottom - 90 {
+            // Floating window with headroom above its top border -> return exact physical top-frame ledge `wr.top`
+            if wr.top >= mr.top + 80 && wr.top <= wk.bottom - 90 {
                 let left = wr.left.max(mr.left + 48) + 45;
                 let right = wr.right.min(mr.right - 48) - 45;
                 if right - left >= 120 {
-                    // Place hotspot anchor slightly above `wr.top` so her feet/belly rest cleanly on `wr.top`
-                    return Some([left, right, wr.top - 52]);
+                    return Some([left, right, wr.top]);
                 }
             }
 
-            // Maximized or top-docked window -> stroll along the top of the bottom taskbar (or window titlebar ledge)!
-            let perch_y = if wk.bottom < mr.bottom - 16 {
-                wk.bottom - 64
+            // Maximized or top-docked window -> return exact top surface of the bottom taskbar `wk.bottom`
+            let surface_y = if wk.bottom < mr.bottom - 16 {
+                wk.bottom
             } else {
-                mr.top + 38
+                mr.top + 140
             };
             let left = wk.left + 90;
             let right = wk.right - 90;
             if right - left >= 160 {
-                Some([left, right, perch_y])
+                Some([left, right, surface_y])
             } else {
                 None
             }
