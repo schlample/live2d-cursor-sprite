@@ -13,8 +13,11 @@ name = "gen_mage"
 path = "src/bin/gen_mage.rs"
 
 [features]
-default = []
+default = ["embed-all-skins"]
 embed-fat-fish = []
+embed-hajimi = []
+embed-dragon-girl = []
+embed-all-skins = ["embed-fat-fish", "embed-hajimi", "embed-dragon-girl"]
 
 [dependencies]
 tiny-skia = "0.11"

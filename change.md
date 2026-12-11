@@ -550,3 +550,143 @@
 - **Completed Work**:
   - Added `assets/*/Gemini_Generated_Image_*.png` to `.gitignore` so raw unsliced Gemini downloads stay intact locally without bloating the repository.
   - Staged and committed the 4-frame side-walking animation (`walk_side_1..4.png` in `assets/fat_fish/` and `assets/fat_fish_embedded/`), daily counter reset, steady typing mode, 5-minute server-busy cap, and ledge footing calibration, and pushed fast-forward to `origin/main` (`https://github.com/schlample/live2d-cursor-sprite.git`).
+
+## 2026-12-11 10:01
+- **User Request**: Reported that both the native mouse cursor and Fat Fish disappeared while hovering over the Windows taskbar thumbnail preview (`app` / `dist` close button highlighted in screenshot), and asked for root-cause analysis first (`先分析`).
+- **Root-Cause Analysis**:
+  - Verified live process state: `dist/DeepSeek大肥鱼光标_单文件版.exe` (PID 1432) is running normally (`display_size = 152`, `hotspot = [0.16, 0.14]`), not crashed.
+  - **Why Fat Fish disappeared (Win32 DWM Z-Order Band occlusion)**: Standard Win32 `CreateWindowExW(..., WS_EX_TOPMOST, ...)` windows are confined to `ZBID_DESKTOP` (Band 1) even when running elevated as `Administrator`. Windows Shell flyouts—such as the taskbar thumbnail preview (`TaskListThumbnailWnd` / `XamlExplorerHostIslandWindow`), taskbar (`Shell_TrayWnd`), Start Menu, tray overflow (`TopLevelWindowForOverflowXamlIsland`), Action Center, `Alt+Tab`, and Always-on-Top Task Manager (`ZBID_SYSTEM_TOOLS`)—sit in higher DWM Z-Bands (`Band > 1`) or preempt topmost Z-order (while `main.rs` only re-asserts `HWND_TOPMOST` every `2.0s`). When hovering on the `app` thumbnail's red `X` button, Fat Fish's `[0..+128, 0..+131]` body bounding box falls completely inside the adjacent `dist` thumbnail card and is 100% covered beneath the popup.
+  - **Why the native OS cursor also stayed invisible (`is_cursor_occluded_by_uac_topmost` blind spots in `src/cursor_sys.rs`)**:
+    1. `if is_self_elevated() { return false; }` (`src/cursor_sys.rs:342`) short-circuits all occlusion checks on this `Administrator` session, falsely assuming an elevated `ZBID_DESKTOP` window cannot be occluded.
+    2. Checks only process UAC token elevation (`is_token_elevated`), missing all non-elevated Windows Shell processes (`explorer.exe`, `StartMenuExperienceHost.exe`, `ShellExperienceHost.exe`) that occlude via higher `ZBID` bands rather than UAC elevation.
+    3. Does not inspect actual window Z-order (`GetWindow(own_hwnd, GW_HWNDPREV)`) or DWM band (`GetWindowBand`), and polls occlusion only every `250ms` (`src/main.rs:1088`).
+  - **Related secondary blind spots identified**: Modal `TrackPopupMenu` (tray right-click menu) and `MessageBoxW` dialogs block the main render loop without temporarily calling `restore_system_cursors()`, freezing Fat Fish while leaving the OS cursor blank over the menu/dialog.
+  - Outlined concrete fix strategy (`GetWindowBand` + `GW_HWNDPREV` real Z-order occlusion check, same-band `HWND_TOPMOST` reclaim, per-frame/high-rate check, and cursor restore around modal tray menus/dialogs) pending user confirmation to implement.
+
+## 2026-12-11 10:11
+- **User Request**: Approved implementing the Z-Band / Z-order cursor occlusion fix (`可以，改`).
+- **Completed Work**:
+  - **Refactored `src/cursor_sys.rs` (`SystemCursorGuard` & `is_cursor_occluded_by_uac_topmost`)**:
+    - Removed the broken `if is_self_elevated() { return false; }` short-circuit and UAC-token-only heuristic.
+    - Dynamically resolved `user32!GetWindowBand` (`query_window_band`) and combined it with live `GetWindow(own_hwnd, GW_HWNDPREV)` Z-order walking (`is_hwnd_above`) plus dual-point hotspot/mini-arrow sampling (`(0, 0)` and `(+6, +12)` logical px):
+      - Immediately returns `true` (restoring native OS cursor) whenever the cursor enters any higher DWM Z-Order Band window (`target_band > own_band`, covering Taskbar, Taskbar Thumbnail Preview `TaskListThumbnailWnd` / `XamlExplorerHostIslandWindow`, Start Menu, Tray Overflow, Action Center, `Alt+Tab`, and Always-on-Top Task Manager even under `Administrator`), or any Windows Shell flyout above `own_hwnd`.
+      - For same-band (`ZBID_DESKTOP`) non-shell windows that jump ahead of `own_hwnd` (e.g. `#32768` app context menus or tooltips), attempts a throttled (max once per 1.0s per target HWND, preventing Z-fighting) `SetWindowPos(own_hwnd, HWND_TOPMOST, ...)` reclaim and immediately verifies `is_hwnd_above`: keeps Fat Fish visible on top if reclaim succeeds, or yields cleanly to the native OS cursor if blocked by UIPI/contention.
+    - Unified `SystemCursorGuard` visibility state onto atomic `CURSORS_HIDDEN` + `HANDLES_STALE` (eliminating desync after `restore_system_cursors_global()`) and added startup `SPI_SETCURSORS` self-healing in `SystemCursorGuard::new()`.
+    - Added unit test `cursor_sys::tests::window_band_resolver_and_null_guard_work` verifying `GetWindowBand` resolves on Windows and reports `ZBID_DESKTOP (1)`.
+  - **Updated `src/main.rs` (Zero-Lag Move-Frame Check & Modal Menu/Dialog Protection)**:
+    - Moved occlusion detection out of the `250ms` timer to run with **0ms lag** on every cursor-move frame (and every `80ms` while stationary) with a `140ms` re-hide grace window to prevent flicker across narrow gaps between taskbar thumbnail cards.
+    - Added automatic `restore_system_cursors_global()` right before modal `TrackPopupMenu` (`show_tray_menu`) and `MessageBoxW` (`show_info_box` / `show_error_box`) so the mouse cursor is never invisible over tray menus or dialogs.
+  - **Verification & Build**:
+    - `cargo check --all-targets --features embed-fat-fish`: 0 warnings, 0 errors.
+    - `cargo test --lib --features embed-fat-fish`: 9/9 unit tests passed.
+    - Rebuilt Release embedded single-file executable `target/release/mage_cursor.exe` (`4.44 MB`), updated `dist/DeepSeek大肥鱼光标/DeepSeek大肥鱼光标.exe` (`4.44 MB`) and `dist/DeepSeek大肥鱼光标.zip` (`7.29 MB`). Noted `dist/DeepSeek大肥鱼光标_单文件版.exe` (PID 1432) is currently running and locked by Windows until exited via `Ctrl+Alt+Q`.
+
+## 2026-12-11 10:26
+- **User Bug Report**: Reported that file drag-and-drop stopped working, and remained broken even after exiting the `.exe` (`发现个bug，无法拖动文件来了，退出exe 后也无法拖动`).
+- **System Inspection & Root-Cause Analysis**:
+  - Verified live system state: zero `DeepSeek*` / `mage_cursor*` processes running (last exited cleanly at `10:18:01`), `SM_CXDRAG = 4`, `SM_CYDRAG = 4`, `OpenClipboardWindow = 0x0`, and `HKCU\Control Panel\Cursors` intact; two long-running `explorer.exe` instances (`PID 13364` + `PID 35364`, up since `2026-12-10 15:35`), `ToDesk` (`PID 37996`), elevated `WGestures` (`PID 19480`), and `ListaryHookHost64` (`PID 24420`) active.
+  - **Why it persists after exiting `.exe`**:
+    1. **Explorer internal OLE `DoDragDrop` state lockup (induced mid-drag)**: In the `10:11` build, `SPI_SETCURSORS` / `SetSystemCursor` transitions, `SetWindowPos(HWND_TOPMOST)` reclaims, and 60Hz cross-thread `GetGUIThreadInfo` queries (`FocusTracker::poll_focus`) were still executing while mouse buttons were held down (`left_down == true`). Crossing a higher-Z-band or elevated topmost window (e.g. Taskbar or elevated `WGestures`) mid-drag mutates global cursor handles and topmost Z-order while `explorer.exe` is inside its modal `ole32!DoDragDrop` capture loop, which can abort capture abnormally and leave `explorer.exe` (`PID 35364`)'s internal drag-in-progress state stuck in Explorer's own memory even after our process exits.
+    2. **Virtual modifier key (`Ctrl`/`Alt`) or `Esc` state stuck after `Ctrl+Alt+Q`** (especially across `ToDesk` remote input sessions).
+- **Code Hardening & Packaging**:
+  - Updated `src/main.rs`: completely froze occlusion polling, `hide_system_cursors()` / `restore_system_cursors()` (`SPI_SETCURSORS` / `SetSystemCursor`), and the `2.0s` `SetWindowPos(HWND_TOPMOST)` keepalive whenever `left_down || right_down || middle_down` is held down.
+  - Updated `src/cursor_sys.rs`: excluded Windows Shell OLE drag-preview & tooltip classes (`SysDragImage`, `tooltips_class32`) from occlusion/reclaim checks, and guarded `is_target_hwnd_occluding` against mutating Z-order while `VK_LBUTTON` or `VK_RBUTTON` is pressed.
+  - Updated `src/focus.rs`: skipped `query_win32_caret()` (`GetGUIThreadInfo`) completely when `typing_active == false` (`0` cross-thread queries on `explorer.exe` during mouse clicking/dragging).
+  - Verified `cargo check --all-targets --features embed-fat-fish` (0 warnings) and `cargo test --lib --features embed-fat-fish` (9/9 passed), and updated all 3 artifacts: `dist/DeepSeek大肥鱼光标_单文件版.exe` (`4.44 MB`), `dist/DeepSeek大肥鱼光标/DeepSeek大肥鱼光标.exe` (`4.44 MB`), and `dist/DeepSeek大肥鱼光标.zip` (`7.29 MB`).
+  - Provided instant 2-step Windows drag-unlock instructions (`Left-hold + Esc` & tap `Ctrl`/`Alt`/`Shift`, or restart `explorer.exe` upon confirmation).
+
+
+---
+
+## 2026-12-11 13:36 — Hajimi Full Skin Pack & Reusable `cursor-skin-studio` Skill
+
+### Request
+Generate a complete "Hajimi" (heterochromia catgirl) layered skin pack directly using the built-in Banana 3 `image-generator` subagent, and design a reusable Antigravity Skill based on this workflow for rapidly generating full skin packs.
+
+### Summary of Changes
+1. **Complete Hajimi Skin Pack (`assets/hajimi/`)**:
+   - Generated all 29 assets (1024x1024 RGBA PNGs): `base.png`, 6 pixel-aligned physics layers (`tail`, `back_hair`, `body`, `head_idle`, `bowl`, `spoon` with cat-paw motif), 7 additional pixel-locked head expression variants (`laugh`, `blink`, `smug`, `loading`, `panic`, `bonk`, `angry`), 3 pixel-locked body pose variants (`body_eat`, `body_hold_bowl`, `body_sleep`), 9 full-body easter-egg poses (`peek_down`, `peek_side`, `peek_up`, `sleep_flat`, `baby_whale` loaf kitten with pacifier, `sulk_back`, `tease_tongue`, `idle_comb`, `idle_yawn`), and 4 baseline-locked left-facing walking frames (`walk_side_1`..`4`).
+   - Verified 0-1px head/body alignment, clean transparency, `_check_rig.png`, `_sheet_all.png`, and all 4 Rust renderer previews (`_preview_idle.png`, `_preview_bowl_panic.png`, `_preview_muyu_bonk.png`, `_preview_bowl_throw.png`).
+   - Packed `assets/hajimi/manifest.json` via `gen_mage --pack-only --out assets/hajimi --name "哈基米猫娘 (Banana 3 完整拆层 + 铁盆专武)"`.
+2. **Packer Enhancement (`src/bin/gen_mage.rs`)**:
+   - Added `--name <skin_name>` CLI option and dynamic directory-name fallback for Mode A manifest naming (while keeping `fat_fish` default unchanged). Verified `cargo test --lib` (7/7 passed).
+3. **Reusable Project Skill (`.agents/skills/cursor-skin-studio/`)**:
+   - Created `SKILL.md` defining the 6-stage parallel production pipeline (Character DNA card, master sprite gate, 6-layer decomposition + rig gate, parallel head/body/easter-egg generation, anchor-first 4-frame walk cycle, automated matting & packing).
+   - Added `references/slot_matrix.md` (29-slot inventory & full English prompt templates) and `references/troubleshooting.md` (matting, heterochromia orientation, walk baseline & artifact path pitfalls).
+   - Built standalone zero-dependency Go matting & QA utility `scripts/skin_prep.exe` (`scripts/skin_prep/main.go`): pure-white border flood-fill, outline-aware enclosed hole removal, 2-pass anti-halo defringing, bilinear premultiplied resize, `_check_rig.png` composite, and `_sheet_all.png` 6x5 contact sheet.
+
+---
+
+## 2026-12-11 14:21 — Dragon Girl Skin Pack Validation & `cursor-skin-studio` Skill Refinement
+
+### Request
+Keep the Skill inside the current repository folder for pushing together, and generate a complete "Dragon Girl" (`dragon_girl`) skin pack to validate the `cursor-skin-studio` Skill end-to-end.
+
+### Summary of Changes
+1. **Complete White-Purple Dragon Girl Skin Pack (`assets/dragon_girl/`)**:
+   - Executed the full 29-sprite `cursor-skin-studio` pipeline: `base.png`, 6 pixel-aligned layers (`tail` combining small lavender bat-wings + segmented white dragon tail, `back_hair`, `body`, `head_idle`, centered level `bowl`, rosette-motif `spoon`), 7 pixel-locked expression variants (all 8 heads locked at 87.8% transparency, <=1px bbox variance), 3 pixel-locked body poses (neck locked at Y=462), 9 easter-egg poses (including chubby white baby dragon `baby_whale` and 180-degree rosette-bow `sulk_back`), and 4 baseline-locked left-facing walk frames (`walk_side_1..4`, bbox left/top/right 0px variance, baseline Y=946..949).
+   - Packed `assets/dragon_girl/manifest.json` via `gen_mage --pack-only --out assets/dragon_girl --name "白紫龙娘 (Banana 3 完整拆层 + 铁盆专武)"` and visually verified `_check_rig.png`, `_sheet_all.png`, and all 4 `_preview_*.png` renders.
+2. **Skill & Tooling Refinements Fed Back from Real-World Validation**:
+   - **White-themed character protection (`skin_prep/main.go` & `skin_prep.exe`)**: Tightened enclosed hole removal to strict dead-white (`RGB>=252`, `mean>=253.5`, `area>=140px`, `borderDark>=0.68`) after the dragon girl test caught a small white sock being punched out at looser thresholds; re-verified zero false holes on white hair/dress/socks.
+   - **Concurrency rate limit (`SKILL.md`, `troubleshooting.md`)**: Documented 5-6 parallel `image-generator` subagents per batch after an overlapping 21-way burst triggered HTTP 503 capacity errors on 2 tasks.
+   - **Level bowl alignment (`SKILL.md`, `slot_matrix.md`)**: Switched bowl style reference to centered `assets/hajimi/bowl.png` and required explicit 0-degree horizontal leveling so symmetric ears/horns peek cleanly on both sides.
+3. **Repository Check**:
+   - Verified `.gitignore` does not ignore `.agents/` or `assets/hajimi/` / `assets/dragon_girl/`; ready to commit and push together.
+
+---
+
+## 2026-12-11 14:25 — Q&A: Are New Skins Embedded Into `.exe`?
+
+### Question
+Will the newly generated skins (`hajimi`, `dragon_girl`) be embedded directly into the compiled `.exe`?
+
+### Answer Summary
+No. Currently:
+- Default builds (`cargo build --release`) load skins externally from disk (`--skin <dir>`, or fallback search `assets/fat_fish`, `assets/cat_mage`, `assets/mage`).
+- The `--features embed-fat-fish` build only embeds `assets/fat_fish_embedded/` via `include_bytes!` in `src/skin.rs`.
+- Outlined options if needed: (A) dynamic tray skin-switcher scanning external `assets/*/manifest.json` without increasing `.exe` size, or (B) embedding scaled 512x512 packs of `hajimi` and `dragon_girl` into the standalone `.exe` (~3.5-4 MB per skin, ~11-12 MB total for 3 skins) plus tray switching.
+
+---
+
+## 2026-12-11 14:39 — Embed Hajimi & Dragon Girl as 2 Standalone Built-In Skins in `mage_cursor.exe`
+
+### Request
+Embed both the Hajimi (`hajimi`) and Dragon Girl (`dragon_girl`) skin packs as separate built-in skins directly inside the standalone `.exe`.
+
+### Summary of Changes
+1. **512x512 Compact Embedded Asset Packs**:
+   - Generated `assets/hajimi_embedded/` (30 files, 3.49 MB) and `assets/dragon_girl_embedded/` (30 files, 3.78 MB) containing only `manifest.json`-referenced RGBA PNG layers scaled cleanly via `skin_prep.exe`.
+2. **Cargo Features (`Cargo.toml`)**:
+   - Added `embed-hajimi`, `embed-dragon-girl`, and `embed-all-skins` (enabling `embed-fat-fish`, `embed-hajimi`, `embed-dragon-girl`) and set `default = ["embed-all-skins"]` so standard `cargo build --release --bin mage_cursor` outputs a self-contained single-file `.exe` with all 3 skins built in.
+3. **Multi-Skin Loader & Persistence (`src/skin.rs`, `src/profile.rs`)**:
+   - Added `BuiltinSkin` enum (`FatFish`, `Hajimi`, `DragonGirl`) and shared `load_embedded_bundle_with_dpi` macro-backed loader, keeping `load_embedded_fat_fish*` backward-compatible.
+   - Added `selected_skin: Option<String>` to `UserProfile` to persist the last chosen built-in skin across restarts.
+   - Added unit tests `embedded_hajimi_loads_cleanly` and `embedded_dragon_girl_loads_cleanly` verifying all 6 layers, 8 head variants, 3 body variants, 13 peek/walk poses, and 12 RGB bowl frames.
+4. **Tray Hot-Switcher & CLI (`src/main.rs`)**:
+   - Added tray menu items (`切换内置皮肤: DeepSeek 大肥鱼 / 哈基米猫娘 / 白紫龙娘`) with live hot-reloading of layers, walk-frame flags, bowl offset, tray icon (`NIM_MODIFY`), tooltip text, and profile persistence.
+   - Extended `--skin` CLI option to accept built-in skin IDs (`--skin hajimi`, `--skin dragon_girl`, `--skin fat_fish`) in addition to external directories.
+5. **Verification**:
+   - `cargo test --lib`: 11/11 passed.
+   - `cargo build --release --bin mage_cursor`: succeeded, standalone single-file `target/release/mage_cursor.exe` is 11.73 MB.
+
+---
+
+## 2026-12-11 14:42 — Deliver Clean Single-File 3-in-1 Executable (`dist/桌宠光标_三合一单文件版.exe`)
+
+### Request
+Provide one unified 3-in-1 standalone `.exe` without scattered directories or launchers.
+
+### Summary of Changes
+1. Updated general tray labels in `src/main.rs` (`启用桌宠光标`, `幼态过重: 幼态变身`, single-instance notice) to fit all 3 built-in skins cleanly.
+2. Simplified `pack_release.ps1` to output a single standalone 3-in-1 executable directly to `dist\桌宠光标_三合一单文件版.exe` (no external `assets/` folder or `.bat` files required).
+3. Rebuilt release binary and generated `F:\code\mouse\dist\桌宠光标_三合一单文件版.exe` (11.73 MB, containing DeepSeek Fat Fish + Hajimi Catgirl + Dragon Girl, hot-switchable from tray right-click menu).
+
+---
+
+## 2026-12-11 14:47 — Git Commit & Push (`main` -> `origin/main`)
+
+### Request
+Push the new Hajimi and Dragon Girl skins, the 3-in-1 embedded executable support, and the `.agents/skills/cursor-skin-studio/` Skill to the remote repository.
+
+### Summary of Changes
+- Committed and pushed all workspace changes (`.agents/skills/cursor-skin-studio/`, `assets/hajimi/`, `assets/hajimi_embedded/`, `assets/dragon_girl/`, `assets/dragon_girl_embedded/`, multi-skin embedding & tray hot-switcher in `src/`, `Cargo.toml`, `pack_release.ps1`, and `change.md`) to `origin/main`.

@@ -1,0 +1,145 @@
+{
+    "name":  "白紫龙娘 (Banana 3 完整拆层 + 铁盆专武)",
+    "source_model":  "gemini-nano-banana-3-web",
+    "canvas_size":  512,
+    "display_size":  152,
+    "hotspot":  [
+                    0.16,
+                    0.14
+                ],
+    "pointer_mode":  "mini_arrow",
+    "layers":  [
+                   {
+                       "id":  "tail",
+                       "role":  "tail",
+                       "file":  "tail.png",
+                       "z_order":  10,
+                       "pivot":  [
+                                     0.2890625,
+                                     0.68066406
+                                 ],
+                       "offset":  [
+                                      0.0,
+                                      0.0
+                                  ],
+                       "spring_stiffness":  115.0,
+                       "spring_damping":  9.0,
+                       "motion_scale":  1.45
+                   },
+                   {
+                       "id":  "back_hair",
+                       "role":  "back_hair",
+                       "file":  "back_hair.png",
+                       "z_order":  15,
+                       "pivot":  [
+                                     0.49804688,
+                                     0.26171875
+                                 ],
+                       "offset":  [
+                                      0.0,
+                                      0.0
+                                  ],
+                       "spring_stiffness":  120.0,
+                       "spring_damping":  10.5,
+                       "motion_scale":  1.25
+                   },
+                   {
+                       "id":  "body",
+                       "role":  "body",
+                       "file":  "body.png",
+                       "z_order":  20,
+                       "pivot":  [
+                                     0.5029297,
+                                     0.8466797
+                                 ],
+                       "offset":  [
+                                      0.0,
+                                      0.0
+                                  ],
+                       "spring_stiffness":  195.0,
+                       "spring_damping":  16.0,
+                       "motion_scale":  0.7
+                   },
+                   {
+                       "id":  "head",
+                       "role":  "head",
+                       "file":  "head_idle.png",
+                       "z_order":  30,
+                       "pivot":  [
+                                     0.49121094,
+                                     0.5253906
+                                 ],
+                       "offset":  [
+                                      0.0,
+                                      0.0
+                                  ],
+                       "spring_stiffness":  175.0,
+                       "spring_damping":  14.0,
+                       "motion_scale":  0.85
+                   },
+                   {
+                       "id":  "bowl",
+                       "role":  "bowl",
+                       "file":  "bowl.png",
+                       "z_order":  50,
+                       "pivot":  [
+                                     0.49902344,
+                                     0.3232422
+                                 ],
+                       "offset":  [
+                                      0.0,
+                                      0.0
+                                  ],
+                       "spring_stiffness":  150.0,
+                       "spring_damping":  10.0,
+                       "motion_scale":  1.2
+                   },
+                   {
+                       "id":  "spoon",
+                       "role":  "spoon",
+                       "file":  "spoon.png",
+                       "z_order":  60,
+                       "pivot":  [
+                                     0.8251953,
+                                     0.3359375
+                                 ],
+                       "offset":  [
+                                      0.0,
+                                      0.0
+                                  ],
+                       "spring_stiffness":  320.0,
+                       "spring_damping":  16.0,
+                       "motion_scale":  0.6
+                   }
+               ],
+    "head_variants":  {
+                          "laugh":  "head_laugh.png",
+                          "angry":  "head_angry.png",
+                          "panic":  "head_panic.png",
+                          "blink":  "head_blink.png",
+                          "smug":  "head_smug.png",
+                          "bonk":  "head_bonk.png",
+                          "loading":  "head_loading.png",
+                          "idle":  "head_idle.png"
+                      },
+    "body_variants":  {
+                          "sleep":  "body_sleep.png",
+                          "eat":  "body_eat.png",
+                          "hold_bowl":  "body_hold_bowl.png"
+                      },
+    "peek_poses":  {
+                       "tease_tongue":  "tease_tongue.png",
+                       "walk_2":  "walk_side_2.png",
+                       "baby_whale":  "baby_whale.png",
+                       "down":  "peek_down.png",
+                       "sulk_back":  "sulk_back.png",
+                       "side":  "peek_side.png",
+                       "idle_yawn":  "idle_yawn.png",
+                       "walk_1":  "walk_side_1.png",
+                       "walk_3":  "walk_side_3.png",
+                       "up":  "peek_up.png",
+                       "sleep_flat":  "sleep_flat.png",
+                       "idle_comb":  "idle_comb.png",
+                       "walk_4":  "walk_side_4.png"
+                   }
+}

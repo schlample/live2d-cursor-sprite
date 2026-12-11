@@ -41,6 +41,9 @@ pub struct UserProfile {
     pub typing_react_enabled: bool,
     #[serde(default = "default_display_size")]
     pub display_size: u32,
+    /// Last selected built-in skin id ("fat_fish" / "hajimi" / "dragon_girl")
+    #[serde(default)]
+    pub selected_skin: Option<String>,
     /// Optional custom floating texts (e.g. ["工资 +1", "Bug -1", "准点下班"]).
     #[serde(default)]
     pub custom_texts: Vec<String>,
@@ -83,6 +86,7 @@ impl Default for UserProfile {
             roam_enabled: true,
             typing_react_enabled: true,
             display_size: 152,
+            selected_skin: None,
             custom_texts: Vec::new(),
             daily_date: String::new(),
             daily_bonks: 0,

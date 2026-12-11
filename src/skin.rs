@@ -7,6 +7,77 @@ use tiny_skia::{IntSize, Pixmap};
 
 pub const RGB_BOWL_FRAME_COUNT: usize = 12;
 
+/// Built-in skins that can be compiled directly into the standalone `.exe`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BuiltinSkin {
+    FatFish,
+    Hajimi,
+    DragonGirl,
+}
+
+impl BuiltinSkin {
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::FatFish => "fat_fish",
+            Self::Hajimi => "hajimi",
+            Self::DragonGirl => "dragon_girl",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::FatFish => "DeepSeek 大肥鱼",
+            Self::Hajimi => "哈基米猫娘",
+            Self::DragonGirl => "白紫龙娘",
+        }
+    }
+
+    pub fn from_id(s: &str) -> Option<Self> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "fat_fish" | "fatfish" => Some(Self::FatFish),
+            "hajimi" => Some(Self::Hajimi),
+            "dragon_girl" | "dragongirl" | "dragon" => Some(Self::DragonGirl),
+            _ => None,
+        }
+    }
+
+    pub fn to_u32(self) -> u32 {
+        match self {
+            Self::FatFish => 1,
+            Self::Hajimi => 2,
+            Self::DragonGirl => 3,
+        }
+    }
+
+    pub fn from_u32(v: u32) -> Option<Self> {
+        match v {
+            1 => Some(Self::FatFish),
+            2 => Some(Self::Hajimi),
+            3 => Some(Self::DragonGirl),
+            _ => None,
+        }
+    }
+
+    pub fn is_embedded(self) -> bool {
+        match self {
+            Self::FatFish => cfg!(feature = "embed-fat-fish"),
+            Self::Hajimi => cfg!(feature = "embed-hajimi"),
+            Self::DragonGirl => cfg!(feature = "embed-dragon-girl"),
+        }
+    }
+
+    /// Returns all built-in skins compiled into this binary in display order.
+    pub fn available() -> Vec<Self> {
+        let mut out = Vec::new();
+        for s in [Self::FatFish, Self::Hajimi, Self::DragonGirl] {
+            if s.is_embedded() {
+                out.push(s);
+            }
+        }
+        out
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum LayerRole {
@@ -207,7 +278,7 @@ impl LoadedSkin {
 
     #[cfg(feature = "embed-fat-fish")]
     pub fn load_embedded_fat_fish(display_override: Option<u32>) -> Result<Self, String> {
-        Self::load_embedded_fat_fish_with_dpi(display_override, 1.0)
+        Self::load_builtin_with_dpi(BuiltinSkin::FatFish, display_override, 1.0)
     }
 
     #[cfg(feature = "embed-fat-fish")]
@@ -215,127 +286,123 @@ impl LoadedSkin {
         display_override: Option<u32>,
         dpi_scale: f32,
     ) -> Result<Self, String> {
+        Self::load_builtin_with_dpi(BuiltinSkin::FatFish, display_override, dpi_scale)
+    }
+
+    pub fn load_builtin(
+        builtin: BuiltinSkin,
+        display_override: Option<u32>,
+    ) -> Result<Self, String> {
+        Self::load_builtin_with_dpi(builtin, display_override, 1.0)
+    }
+
+    pub fn load_builtin_with_dpi(
+        builtin: BuiltinSkin,
+        display_override: Option<u32>,
+        dpi_scale: f32,
+    ) -> Result<Self, String> {
+        macro_rules! embed_skin_bundle {
+            ($dir:literal) => {{
+                const MANIFEST_JSON: &str =
+                    include_str!(concat!("../assets/", $dir, "/manifest.json"));
+                const FILES: &[(&str, &[u8])] = &[
+                    ("tail.png", include_bytes!(concat!("../assets/", $dir, "/tail.png"))),
+                    ("back_hair.png", include_bytes!(concat!("../assets/", $dir, "/back_hair.png"))),
+                    ("body.png", include_bytes!(concat!("../assets/", $dir, "/body.png"))),
+                    ("bowl.png", include_bytes!(concat!("../assets/", $dir, "/bowl.png"))),
+                    ("spoon.png", include_bytes!(concat!("../assets/", $dir, "/spoon.png"))),
+                    ("head_idle.png", include_bytes!(concat!("../assets/", $dir, "/head_idle.png"))),
+                    ("head_laugh.png", include_bytes!(concat!("../assets/", $dir, "/head_laugh.png"))),
+                    ("head_blink.png", include_bytes!(concat!("../assets/", $dir, "/head_blink.png"))),
+                    ("head_smug.png", include_bytes!(concat!("../assets/", $dir, "/head_smug.png"))),
+                    ("head_loading.png", include_bytes!(concat!("../assets/", $dir, "/head_loading.png"))),
+                    ("head_panic.png", include_bytes!(concat!("../assets/", $dir, "/head_panic.png"))),
+                    ("head_bonk.png", include_bytes!(concat!("../assets/", $dir, "/head_bonk.png"))),
+                    ("head_angry.png", include_bytes!(concat!("../assets/", $dir, "/head_angry.png"))),
+                    ("body_eat.png", include_bytes!(concat!("../assets/", $dir, "/body_eat.png"))),
+                    ("body_hold_bowl.png", include_bytes!(concat!("../assets/", $dir, "/body_hold_bowl.png"))),
+                    ("body_sleep.png", include_bytes!(concat!("../assets/", $dir, "/body_sleep.png"))),
+                    ("peek_down.png", include_bytes!(concat!("../assets/", $dir, "/peek_down.png"))),
+                    ("peek_side.png", include_bytes!(concat!("../assets/", $dir, "/peek_side.png"))),
+                    ("peek_up.png", include_bytes!(concat!("../assets/", $dir, "/peek_up.png"))),
+                    ("sleep_flat.png", include_bytes!(concat!("../assets/", $dir, "/sleep_flat.png"))),
+                    ("baby_whale.png", include_bytes!(concat!("../assets/", $dir, "/baby_whale.png"))),
+                    ("sulk_back.png", include_bytes!(concat!("../assets/", $dir, "/sulk_back.png"))),
+                    ("tease_tongue.png", include_bytes!(concat!("../assets/", $dir, "/tease_tongue.png"))),
+                    ("idle_yawn.png", include_bytes!(concat!("../assets/", $dir, "/idle_yawn.png"))),
+                    ("idle_comb.png", include_bytes!(concat!("../assets/", $dir, "/idle_comb.png"))),
+                    ("walk_side_1.png", include_bytes!(concat!("../assets/", $dir, "/walk_side_1.png"))),
+                    ("walk_side_2.png", include_bytes!(concat!("../assets/", $dir, "/walk_side_2.png"))),
+                    ("walk_side_3.png", include_bytes!(concat!("../assets/", $dir, "/walk_side_3.png"))),
+                    ("walk_side_4.png", include_bytes!(concat!("../assets/", $dir, "/walk_side_4.png"))),
+                ];
+                Self::load_embedded_bundle_with_dpi(
+                    MANIFEST_JSON,
+                    FILES,
+                    builtin.id(),
+                    display_override,
+                    dpi_scale,
+                )
+            }};
+        }
+
+        match builtin {
+            BuiltinSkin::FatFish => {
+                #[cfg(feature = "embed-fat-fish")]
+                {
+                    embed_skin_bundle!("fat_fish_embedded")
+                }
+                #[cfg(not(feature = "embed-fat-fish"))]
+                {
+                    let _ = (display_override, dpi_scale);
+                    Err("当前可执行文件未编译内嵌 fat_fish 皮肤".to_string())
+                }
+            }
+            BuiltinSkin::Hajimi => {
+                #[cfg(feature = "embed-hajimi")]
+                {
+                    embed_skin_bundle!("hajimi_embedded")
+                }
+                #[cfg(not(feature = "embed-hajimi"))]
+                {
+                    let _ = (display_override, dpi_scale);
+                    Err("当前可执行文件未编译内嵌 hajimi 皮肤".to_string())
+                }
+            }
+            BuiltinSkin::DragonGirl => {
+                #[cfg(feature = "embed-dragon-girl")]
+                {
+                    embed_skin_bundle!("dragon_girl_embedded")
+                }
+                #[cfg(not(feature = "embed-dragon-girl"))]
+                {
+                    let _ = (display_override, dpi_scale);
+                    Err("当前可执行文件未编译内嵌 dragon_girl 皮肤".to_string())
+                }
+            }
+        }
+    }
+
+    fn load_embedded_bundle_with_dpi(
+        manifest_json: &str,
+        files: &[(&str, &'static [u8])],
+        builtin_id: &str,
+        display_override: Option<u32>,
+        dpi_scale: f32,
+    ) -> Result<Self, String> {
         let dpi_scale = dpi_scale.clamp(1.0, 2.25);
-        const MANIFEST_JSON: &str =
-            include_str!("../assets/fat_fish_embedded/manifest.json");
-        const FILES: &[(&str, &[u8])] = &[
-            ("tail.png", include_bytes!("../assets/fat_fish_embedded/tail.png")),
-            (
-                "back_hair.png",
-                include_bytes!("../assets/fat_fish_embedded/back_hair.png"),
-            ),
-            ("body.png", include_bytes!("../assets/fat_fish_embedded/body.png")),
-            ("bowl.png", include_bytes!("../assets/fat_fish_embedded/bowl.png")),
-            ("spoon.png", include_bytes!("../assets/fat_fish_embedded/spoon.png")),
-            (
-                "head_idle.png",
-                include_bytes!("../assets/fat_fish_embedded/head_idle.png"),
-            ),
-            (
-                "head_laugh.png",
-                include_bytes!("../assets/fat_fish_embedded/head_laugh.png"),
-            ),
-            (
-                "head_blink.png",
-                include_bytes!("../assets/fat_fish_embedded/head_blink.png"),
-            ),
-            (
-                "head_smug.png",
-                include_bytes!("../assets/fat_fish_embedded/head_smug.png"),
-            ),
-            (
-                "head_loading.png",
-                include_bytes!("../assets/fat_fish_embedded/head_loading.png"),
-            ),
-            (
-                "head_panic.png",
-                include_bytes!("../assets/fat_fish_embedded/head_panic.png"),
-            ),
-            (
-                "head_bonk.png",
-                include_bytes!("../assets/fat_fish_embedded/head_bonk.png"),
-            ),
-            (
-                "head_angry.png",
-                include_bytes!("../assets/fat_fish_embedded/head_angry.png"),
-            ),
-            (
-                "body_eat.png",
-                include_bytes!("../assets/fat_fish_embedded/body_eat.png"),
-            ),
-            (
-                "body_hold_bowl.png",
-                include_bytes!("../assets/fat_fish_embedded/body_hold_bowl.png"),
-            ),
-            (
-                "body_sleep.png",
-                include_bytes!("../assets/fat_fish_embedded/body_sleep.png"),
-            ),
-            (
-                "peek_down.png",
-                include_bytes!("../assets/fat_fish_embedded/peek_down.png"),
-            ),
-            (
-                "peek_side.png",
-                include_bytes!("../assets/fat_fish_embedded/peek_side.png"),
-            ),
-            (
-                "peek_up.png",
-                include_bytes!("../assets/fat_fish_embedded/peek_up.png"),
-            ),
-            (
-                "sleep_flat.png",
-                include_bytes!("../assets/fat_fish_embedded/sleep_flat.png"),
-            ),
-            (
-                "baby_whale.png",
-                include_bytes!("../assets/fat_fish_embedded/baby_whale.png"),
-            ),
-            (
-                "sulk_back.png",
-                include_bytes!("../assets/fat_fish_embedded/sulk_back.png"),
-            ),
-            (
-                "tease_tongue.png",
-                include_bytes!("../assets/fat_fish_embedded/tease_tongue.png"),
-            ),
-            (
-                "idle_yawn.png",
-                include_bytes!("../assets/fat_fish_embedded/idle_yawn.png"),
-            ),
-            (
-                "idle_comb.png",
-                include_bytes!("../assets/fat_fish_embedded/idle_comb.png"),
-            ),
-            (
-                "walk_side_1.png",
-                include_bytes!("../assets/fat_fish_embedded/walk_side_1.png"),
-            ),
-            (
-                "walk_side_2.png",
-                include_bytes!("../assets/fat_fish_embedded/walk_side_2.png"),
-            ),
-            (
-                "walk_side_3.png",
-                include_bytes!("../assets/fat_fish_embedded/walk_side_3.png"),
-            ),
-            (
-                "walk_side_4.png",
-                include_bytes!("../assets/fat_fish_embedded/walk_side_4.png"),
-            ),
-        ];
 
         let find_bytes = |name: &str| -> Result<&'static [u8], String> {
-            FILES
+            files
                 .iter()
                 .find(|(k, _)| *k == name)
                 .map(|(_, v)| *v)
-                .ok_or_else(|| format!("内嵌资源缺少文件: {name}"))
+                .ok_or_else(|| format!("内嵌皮肤 {builtin_id} 缺少文件: {name}"))
         };
 
         let manifest: SkinManifest =
-            serde_json::from_str(MANIFEST_JSON.trim_start_matches('\u{feff}'))
-                .map_err(|e| format!("解析内嵌 manifest.json 失败: {e}"))?;
+            serde_json::from_str(manifest_json.trim_start_matches('\u{feff}'))
+                .map_err(|e| format!("解析内嵌 {builtin_id} manifest.json 失败: {e}"))?;
 
         let display_size = display_override
             .unwrap_or(manifest.display_size)
@@ -398,7 +465,7 @@ impl LoadedSkin {
 
         Ok(Self {
             manifest,
-            root_dir: PathBuf::from("<embedded>"),
+            root_dir: PathBuf::from(format!("<embedded:{builtin_id}>")),
             layers,
             head_variants,
             body_variants,
@@ -689,25 +756,46 @@ fn build_rgb_neon_bowl_frames(src: &Pixmap) -> Vec<Pixmap> {
     frames
 }
 
-#[cfg(all(test, feature = "embed-fat-fish"))]
+#[cfg(test)]
 mod tests {
     use super::*;
 
-    #[test]
-    fn embedded_fat_fish_loads_cleanly() {
-        let skin = LoadedSkin::load_embedded_fat_fish(None).expect("内嵌大肥鱼皮肤加载失败");
-        assert_eq!(skin.layers.len(), 6, "应包含 6 个主体图层");
-        assert_eq!(skin.head_variants.len(), 8, "应包含 8 套表情差分");
-        assert_eq!(skin.body_variants.len(), 3, "应包含 3 套身体姿态差分");
+    fn assert_full_skin_integrity(skin: &LoadedSkin, label: &str) {
+        assert_eq!(skin.layers.len(), 6, "{label} 应包含 6 个主体图层");
+        assert_eq!(skin.head_variants.len(), 8, "{label} 应包含 8 套表情差分");
+        assert_eq!(skin.body_variants.len(), 3, "{label} 应包含 3 套身体姿态差分");
         assert_eq!(
             skin.peek_poses.len(),
             13,
-            "应包含 13 套姿态（含 4 帧侧身行走循环、方位偷看、躺平、幼态变身与闲置/静默姿态）"
+            "{label} 应包含 13 套姿态（含 4 帧侧身行走循环、方位偷看、躺平、幼态变身与闲置/静默姿态）"
         );
         assert_eq!(
             skin.rgb_bowl_pixmaps.len(),
             RGB_BOWL_FRAME_COUNT,
-            "应预生成 12 帧 RGB 霓虹幻彩铁盆贴图"
+            "{label} 应预生成 12 帧 RGB 霓虹幻彩铁盆贴图"
         );
+    }
+
+    #[cfg(feature = "embed-fat-fish")]
+    #[test]
+    fn embedded_fat_fish_loads_cleanly() {
+        let skin = LoadedSkin::load_embedded_fat_fish(None).expect("内嵌大肥鱼皮肤加载失败");
+        assert_full_skin_integrity(&skin, "fat_fish");
+    }
+
+    #[cfg(feature = "embed-hajimi")]
+    #[test]
+    fn embedded_hajimi_loads_cleanly() {
+        let skin =
+            LoadedSkin::load_builtin(BuiltinSkin::Hajimi, None).expect("内嵌哈基米皮肤加载失败");
+        assert_full_skin_integrity(&skin, "hajimi");
+    }
+
+    #[cfg(feature = "embed-dragon-girl")]
+    #[test]
+    fn embedded_dragon_girl_loads_cleanly() {
+        let skin = LoadedSkin::load_builtin(BuiltinSkin::DragonGirl, None)
+            .expect("内嵌白紫龙娘皮肤加载失败");
+        assert_full_skin_integrity(&skin, "dragon_girl");
     }
 }

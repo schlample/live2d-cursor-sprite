@@ -59,6 +59,12 @@ mod win_focus {
 
         /// Query the current typing focus screen coordinates (x, y) without ever blocking the render loop.
         pub fn poll_focus(&mut self, typing_active: bool) -> Option<(i32, i32)> {
+            // Skip cross-thread GetGUIThreadInfo queries completely when not actively typing,
+            // avoiding unnecessary 60Hz thread-info queries on Explorer during file click/drag.
+            if !typing_active {
+                return None;
+            }
+
             // Tier 1: Native Win32 GetGUIThreadInfo exact caret (instant, ~0.01ms)
             if let Some(pos) = query_win32_caret() {
                 return Some(pos);

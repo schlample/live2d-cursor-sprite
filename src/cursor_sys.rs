@@ -2,18 +2,14 @@
 mod win_impl {
     use crate::state::OsCursorKind;
     use std::sync::atomic::{AtomicBool, Ordering};
-    use std::sync::OnceLock;
-    use windows::Win32::Foundation::{CloseHandle, HANDLE, HINSTANCE, POINT, RECT};
+    use std::sync::{Mutex, OnceLock};
+    use std::time::{Duration, Instant};
+    use windows::Win32::Foundation::{BOOL, HWND, HINSTANCE, POINT, RECT};
     use windows::Win32::Graphics::Gdi::{
         ClientToScreen, GetMonitorInfoW, MonitorFromPoint, MonitorFromWindow, MONITORINFO,
         MONITOR_DEFAULTTONEAREST,
     };
-    use windows::Win32::Security::{
-        GetTokenInformation, TokenElevation, TOKEN_ELEVATION, TOKEN_QUERY,
-    };
-    use windows::Win32::System::Threading::{
-        GetCurrentProcess, OpenProcess, OpenProcessToken, PROCESS_QUERY_LIMITED_INFORMATION,
-    };
+    use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
     use windows::Win32::UI::HiDpi::{
         GetDpiForMonitor, SetProcessDpiAwarenessContext,
         DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, MDT_EFFECTIVE_DPI,
@@ -23,18 +19,19 @@ mod win_impl {
     };
     use windows::Win32::UI::WindowsAndMessaging::{
         CreateCursor, GetAncestor, GetClassNameW, GetClientRect, GetCursorInfo, GetCursorPos,
-        GetDesktopWindow, GetForegroundWindow, GetShellWindow, GetWindowLongW, GetWindowRect,
-        GetWindowThreadProcessId, IsIconic, IsWindowVisible, IsZoomed, LoadCursorW,
-        SetSystemCursor, SystemParametersInfoW, WindowFromPoint, CURSORINFO, GA_ROOT, GWL_EXSTYLE,
-        GWL_STYLE, HCURSOR, IDC_APPSTARTING, IDC_ARROW, IDC_HAND, IDC_IBEAM, IDC_NO, IDC_SIZEALL,
-        IDC_SIZENESW, IDC_SIZENS, IDC_SIZENWSE, IDC_SIZEWE, IDC_WAIT, OCR_APPSTARTING, OCR_CROSS,
-        OCR_HAND, OCR_IBEAM, OCR_NO, OCR_NORMAL, OCR_SIZEALL, OCR_SIZENESW, OCR_SIZENS,
-        OCR_SIZENWSE, OCR_SIZEWE, OCR_UP, OCR_WAIT, SPI_SETCURSORS, SYSTEM_CURSOR_ID,
-        SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, WS_CAPTION, WS_EX_TOPMOST,
+        GetDesktopWindow, GetForegroundWindow, GetShellWindow, GetWindow, GetWindowLongW,
+        GetWindowRect, IsIconic, IsWindowVisible, IsZoomed, LoadCursorW, SetSystemCursor,
+        SetWindowPos, SystemParametersInfoW, WindowFromPoint, CURSORINFO, GA_ROOT, GWL_STYLE,
+        GW_HWNDPREV, HCURSOR, HWND_TOPMOST, IDC_APPSTARTING, IDC_ARROW, IDC_HAND, IDC_IBEAM,
+        IDC_NO, IDC_SIZEALL, IDC_SIZENESW, IDC_SIZENS, IDC_SIZENWSE, IDC_SIZEWE, IDC_WAIT,
+        OCR_APPSTARTING, OCR_CROSS, OCR_HAND, OCR_IBEAM, OCR_NO, OCR_NORMAL, OCR_SIZEALL,
+        OCR_SIZENESW, OCR_SIZENS, OCR_SIZENWSE, OCR_SIZEWE, OCR_UP, OCR_WAIT, SPI_SETCURSORS,
+        SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SYSTEM_CURSOR_ID,
+        SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, WS_CAPTION,
     };
 
     static CURSORS_HIDDEN: AtomicBool = AtomicBool::new(false);
-    static SELF_ELEVATED: OnceLock<bool> = OnceLock::new();
+    static HANDLES_STALE: AtomicBool = AtomicBool::new(false);
 
     /// Enable Per-Monitor DPI Awareness v2 before creating any windows or querying coordinates.
     pub fn enable_per_monitor_dpi_v2() {
@@ -86,6 +83,7 @@ mod win_impl {
                     SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
                 );
             }
+            HANDLES_STALE.store(true, Ordering::SeqCst);
         }
     }
 
@@ -101,11 +99,21 @@ mod win_impl {
         h_sizenwse: isize,
         h_sizenesw: isize,
         h_sizeall: isize,
-        hidden: bool,
     }
 
     impl SystemCursorGuard {
         pub fn new() -> Self {
+            // Self-heal on startup in case a previous process was force-terminated via Task Manager
+            unsafe {
+                let _ = SystemParametersInfoW(
+                    SPI_SETCURSORS,
+                    0,
+                    None,
+                    SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
+                );
+            }
+            CURSORS_HIDDEN.store(false, Ordering::SeqCst);
+            HANDLES_STALE.store(false, Ordering::SeqCst);
             let mut s = Self {
                 h_arrow: 0,
                 h_hand: 0,
@@ -118,7 +126,6 @@ mod win_impl {
                 h_sizenwse: 0,
                 h_sizenesw: 0,
                 h_sizeall: 0,
-                hidden: false,
             };
             s.refresh_handles();
             s
@@ -142,13 +149,14 @@ mod win_impl {
         }
 
         pub fn is_hidden(&self) -> bool {
-            self.hidden
+            CURSORS_HIDDEN.load(Ordering::SeqCst)
         }
 
         pub fn hide_system_cursors(&mut self) {
-            if self.hidden {
+            if CURSORS_HIDDEN.load(Ordering::SeqCst) {
                 return;
             }
+            HANDLES_STALE.store(false, Ordering::SeqCst);
             self.refresh_handles();
             let ids: [SYSTEM_CURSOR_ID; 13] = [
                 OCR_NORMAL,
@@ -187,16 +195,14 @@ mod win_impl {
                 }
             }
 
-            self.hidden = true;
             CURSORS_HIDDEN.store(true, Ordering::SeqCst);
         }
 
         pub fn restore_system_cursors(&mut self) {
-            if !self.hidden {
+            if !CURSORS_HIDDEN.swap(false, Ordering::SeqCst) {
                 return;
             }
-            self.hidden = false;
-            CURSORS_HIDDEN.store(false, Ordering::SeqCst);
+            HANDLES_STALE.store(false, Ordering::SeqCst);
             unsafe {
                 let _ = SystemParametersInfoW(
                     SPI_SETCURSORS,
@@ -208,7 +214,10 @@ mod win_impl {
             self.refresh_handles();
         }
 
-        pub fn detect_cursor_kind(&self) -> OsCursorKind {
+        pub fn detect_cursor_kind(&mut self) -> OsCursorKind {
+            if HANDLES_STALE.swap(false, Ordering::SeqCst) {
+                self.refresh_handles();
+            }
             unsafe {
                 let mut ci = CURSORINFO {
                     cbSize: std::mem::size_of::<CURSORINFO>() as u32,
@@ -275,93 +284,217 @@ mod win_impl {
         }
     }
 
-    fn is_token_elevated(proc_handle: HANDLE) -> Option<bool> {
+    type GetWindowBandFn = unsafe extern "system" fn(HWND, *mut u32) -> BOOL;
+
+    fn get_window_band_fn() -> Option<GetWindowBandFn> {
+        static FN_CACHE: OnceLock<Option<GetWindowBandFn>> = OnceLock::new();
+        *FN_CACHE.get_or_init(|| unsafe {
+            use windows::core::{s, w};
+            let hmod = GetModuleHandleW(w!("user32.dll")).ok()?;
+            let proc = GetProcAddress(hmod, s!("GetWindowBand"))?;
+            Some(std::mem::transmute::<
+                unsafe extern "system" fn() -> isize,
+                GetWindowBandFn,
+            >(proc))
+        })
+    }
+
+    /// Query the Win32 DWM Window Z-Order Band (`ZBID_DESKTOP = 1`, `ZBID_UIACCESS = 2`,
+    /// `ZBID_IMMERSIVE_* / ZBID_SYSTEM_TOOLS > 1`).
+    pub fn query_window_band(hwnd: HWND) -> Option<u32> {
+        let f = get_window_band_fn()?;
+        let mut band = 0u32;
         unsafe {
-            let mut tok = HANDLE::default();
-            if OpenProcessToken(proc_handle, TOKEN_QUERY, &mut tok).is_err() {
-                return None;
-            }
-            let mut elev = TOKEN_ELEVATION::default();
-            let mut ret_len = 0u32;
-            let ok = GetTokenInformation(
-                tok,
-                TokenElevation,
-                Some(&mut elev as *mut _ as *mut _),
-                std::mem::size_of::<TOKEN_ELEVATION>() as u32,
-                &mut ret_len,
-            )
-            .is_ok();
-            let _ = CloseHandle(tok);
-            if ok {
-                Some(elev.TokenIsElevated != 0)
+            if f(hwnd, &mut band).as_bool() {
+                Some(band)
             } else {
                 None
             }
         }
     }
 
-    pub fn is_self_elevated() -> bool {
-        *SELF_ELEVATED.get_or_init(|| unsafe {
-            is_token_elevated(GetCurrentProcess()).unwrap_or(false)
-        })
+    fn is_desktop_wallpaper_class(cls: &str) -> bool {
+        // Also ignore transient Windows Shell / OLE drag-image & tooltip helpers so active file
+        // drag-and-drop (`SysDragImage`) never triggers Z-order contention or cursor resets.
+        matches!(
+            cls,
+            "Progman" | "WorkerW" | "SysDragImage" | "tooltips_class32"
+        )
     }
 
-    /// Detect if the cursor is currently over an elevated UAC topmost window (e.g. Always-on-top Task Manager
-    /// or Credential Dialog) that sits in a higher UIPI Z-band than our non-elevated overlay, so we can
-    /// temporarily unhide the native cursor and prevent "invisible cursor" blind spots!
-    pub fn is_cursor_occluded_by_uac_topmost(own_hwnd_raw: isize, cx: i32, cy: i32) -> bool {
+    fn is_system_shell_flyout_class(cls: &str) -> bool {
+        matches!(
+            cls,
+            "Shell_TrayWnd"
+                | "Shell_SecondaryTrayWnd"
+                | "TaskListThumbnailWnd"
+                | "XamlExplorerHostIslandWindow"
+                | "TopLevelWindowForOverflowXamlIsland"
+                | "NotifyIconOverflowWindow"
+                | "Windows.UI.Core.CoreWindow"
+                | "StartMenuSizingFrame"
+                | "MultitaskingViewFrame"
+                | "Credential Dialog Xaml Host"
+        )
+    }
+
+    /// Walk upward (`GW_HWNDPREV`) from `own_hwnd` in the live Win32 Z-order list to check
+    /// whether `target` is currently composited in front of `own_hwnd`.
+    unsafe fn is_hwnd_above(target: HWND, own_hwnd: HWND) -> bool {
+        let mut cur = GetWindow(own_hwnd, GW_HWNDPREV).unwrap_or_default();
+        let mut steps = 0usize;
+        while !cur.0.is_null() && steps < 512 {
+            if cur == target {
+                return true;
+            }
+            cur = GetWindow(cur, GW_HWNDPREV).unwrap_or_default();
+            steps += 1;
+        }
+        false
+    }
+
+    /// Check whether a root window `target` hit at screen coordinates occludes our `own_hwnd` overlay.
+    /// - If `target` sits in a higher DWM Z-Order Band (`Band > own_band`, e.g. Taskbar, Taskbar Thumbnail
+    ///   Preview, Start Menu, Tray Overflow, Action Center, Alt+Tab, Always-on-Top Task Manager), our
+    ///   `ZBID_DESKTOP` window can NEVER rise above it (even when running as `Administrator`), so we
+    ///   immediately return `true` to unhide the native OS cursor.
+    /// - If `target` is in the same `ZBID_DESKTOP` band and just jumped ahead of `own_hwnd` (e.g. a normal
+    ///   app context menu `#32768` or tooltip), we try once (throttled per target HWND to prevent Z-fighting)
+    ///   to reclaim `HWND_TOPMOST`; if `own_hwnd` rises above `target`, Fat Fish stays visible on top,
+    ///   otherwise (e.g. UIPI elevated topmost or shell contention) we return `true` to unhide native cursor.
+    unsafe fn is_target_hwnd_occluding(own_hwnd: HWND, target: HWND) -> bool {
+        static RECLAIM_GUARD: OnceLock<Mutex<(isize, Instant)>> = OnceLock::new();
+
+        if target.0.is_null()
+            || target == own_hwnd
+            || target == GetDesktopWindow()
+            || target == GetShellWindow()
+            || !IsWindowVisible(target).as_bool()
+        {
+            return false;
+        }
+
+        let mut cls_buf = [0u16; 96];
+        let cls_len = GetClassNameW(target, &mut cls_buf) as usize;
+        let cls = if cls_len > 0 {
+            String::from_utf16_lossy(&cls_buf[..cls_len])
+        } else {
+            String::new()
+        };
+
+        if is_desktop_wallpaper_class(&cls) {
+            return false;
+        }
+        if cls == "Credential Dialog Xaml Host" {
+            return true;
+        }
+
+        // 1. Cross-Band DWM check: any non-desktop window in a higher ZBID band (`tb > ob`)
+        //    always composites above `ZBID_DESKTOP` regardless of UAC / Administrator privileges!
+        let own_band = query_window_band(own_hwnd).unwrap_or(1);
+        if let Some(target_band) = query_window_band(target) {
+            if target_band > own_band {
+                return true;
+            }
+        }
+
+        // 2. Same-band (or fallback) real Win32 Z-order check: is `target` actually in front of `own_hwnd`?
+        if !is_hwnd_above(target, own_hwnd) {
+            return false;
+        }
+
+        // Never fight Windows Explorer taskbar / thumbnail / shell flyouts for Z-order
+        if is_system_shell_flyout_class(&cls) {
+            return true;
+        }
+
+        // Never mutate Z-order while any mouse button is held down (protects active OLE DoDragDrop / window drag!)
+        let mouse_dragging = ((GetAsyncKeyState(VK_LBUTTON.0 as i32) as u16 & 0x8000) != 0)
+            || ((GetAsyncKeyState(VK_RBUTTON.0 as i32) as u16 & 0x8000) != 0);
+        if mouse_dragging {
+            return false;
+        }
+
+        // 3. Same-band non-shell window jumped ahead of us (e.g. `#32768` context menu):
+        //    attempt to reclaim `HWND_TOPMOST` at most once per 1.0s for this `target` HWND.
+        let guard = RECLAIM_GUARD
+            .get_or_init(|| Mutex::new((0, Instant::now() - Duration::from_secs(10))));
+        let target_raw = target.0 as isize;
+        let can_try_reclaim = if let Ok(mut state) = guard.lock() {
+            let now = Instant::now();
+            if state.0 == target_raw && now.duration_since(state.1) < Duration::from_millis(1000) {
+                // `target` fought back within < 1s -> stop Z-fighting and yield to native OS cursor!
+                false
+            } else {
+                *state = (target_raw, now);
+                true
+            }
+        } else {
+            false
+        };
+
+        if can_try_reclaim {
+            let _ = SetWindowPos(
+                own_hwnd,
+                HWND_TOPMOST,
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+            );
+            // Verify immediately whether `own_hwnd` actually moved in front of `target`
+            return is_hwnd_above(target, own_hwnd);
+        }
+
+        true
+    }
+
+    /// Detect in ~0.003ms whether the cursor tip `(cx, cy)` (or the lower body of the 15px mini-arrow)
+    /// is currently occluded by any higher Z-Band / higher Z-order window so the caller can immediately
+    /// show the native hardware cursor and eliminate "both cursor and Fat Fish disappeared" blind spots.
+    pub fn is_cursor_occluded_by_uac_topmost(
+        own_hwnd_raw: isize,
+        cx: i32,
+        cy: i32,
+        dpi_scale: f32,
+    ) -> bool {
+        if own_hwnd_raw == 0 {
+            return false;
+        }
+        let own_hwnd = HWND(own_hwnd_raw as *mut _);
         unsafe {
-            let hit = WindowFromPoint(POINT { x: cx, y: cy });
-            if hit.0.is_null() || hit.0 as isize == own_hwnd_raw {
-                return false;
-            }
-            let root = GetAncestor(hit, GA_ROOT);
-            let target = if root.0.is_null() { hit } else { root };
-            if target.0 as isize == own_hwnd_raw
-                || target == GetDesktopWindow()
-                || target == GetShellWindow()
-            {
-                return false;
+            let hit1 = WindowFromPoint(POINT { x: cx, y: cy });
+            let root1 = if hit1.0.is_null() {
+                HWND::default()
+            } else {
+                let r = GetAncestor(hit1, GA_ROOT);
+                if r.0.is_null() { hit1 } else { r }
+            };
+            if !root1.0.is_null() && is_target_hwnd_occluding(own_hwnd, root1) {
+                return true;
             }
 
-            let mut cls_buf = [0u16; 96];
-            let cls_len = GetClassNameW(target, &mut cls_buf) as usize;
-            if cls_len > 0 {
-                let cls = String::from_utf16_lossy(&cls_buf[..cls_len]);
-                if cls == "Credential Dialog Xaml Host" {
-                    return true;
-                }
-                if !is_self_elevated() && cls == "TaskManagerWindow" {
-                    let ex = GetWindowLongW(target, GWL_EXSTYLE) as u32;
-                    if (ex & WS_EX_TOPMOST.0) != 0 {
-                        return true;
-                    }
-                }
-            }
-
-            if is_self_elevated() {
+            // Secondary sample near the bottom-right of the 15px mini-arrow (`+6, +12` logical px)
+            // so descending onto the top border of the Taskbar / Thumbnail preview hands off cleanly
+            // before 90% of the arrow & character body get swallowed underneath.
+            let s = dpi_scale.clamp(1.0, 2.25);
+            let pt2 = POINT {
+                x: cx + (6.0 * s).round() as i32,
+                y: cy + (12.0 * s).round() as i32,
+            };
+            let hit2 = WindowFromPoint(pt2);
+            if hit2.0.is_null() || hit2 == hit1 {
                 return false;
             }
-
-            let ex = GetWindowLongW(target, GWL_EXSTYLE) as u32;
-            if (ex & WS_EX_TOPMOST.0) == 0 {
+            let root2 = {
+                let r = GetAncestor(hit2, GA_ROOT);
+                if r.0.is_null() { hit2 } else { r }
+            };
+            if root2.0.is_null() || root2 == root1 {
                 return false;
             }
-
-            let mut pid = 0u32;
-            GetWindowThreadProcessId(target, Some(&mut pid));
-            if pid == 0 {
-                return false;
-            }
-            match OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) {
-                Ok(h) => {
-                    let elevated = is_token_elevated(h).unwrap_or(true);
-                    let _ = CloseHandle(h);
-                    elevated
-                }
-                // Protected / system / higher-privilege process denied access
-                Err(_) => true,
-            }
+            is_target_hwnd_occluding(own_hwnd, root2)
         }
     }
 
@@ -543,7 +676,7 @@ mod stub_impl {
         }
         pub fn hide_system_cursors(&mut self) {}
         pub fn restore_system_cursors(&mut self) {}
-        pub fn detect_cursor_kind(&self) -> OsCursorKind {
+        pub fn detect_cursor_kind(&mut self) -> OsCursorKind {
             OsCursorKind::Arrow
         }
     }
@@ -553,10 +686,7 @@ mod stub_impl {
     pub fn poll_mouse_buttons() -> (bool, bool, bool) {
         (false, false, false)
     }
-    pub fn is_self_elevated() -> bool {
-        false
-    }
-    pub fn is_cursor_occluded_by_uac_topmost(_: isize, _: i32, _: i32) -> bool {
+    pub fn is_cursor_occluded_by_uac_topmost(_: isize, _: i32, _: i32, _: f32) -> bool {
         false
     }
     pub fn is_foreground_fullscreen(_: isize) -> bool {
@@ -569,3 +699,40 @@ mod stub_impl {
 
 #[cfg(not(windows))]
 pub use stub_impl::*;
+
+#[cfg(all(test, windows))]
+mod tests {
+    use super::*;
+    use windows::core::w;
+    use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        CreateWindowExW, DestroyWindow, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+    };
+
+    #[test]
+    fn window_band_resolver_and_null_guard_work() {
+        assert!(!is_cursor_occluded_by_uac_topmost(0, 100, 100, 1.0));
+        unsafe {
+            let hinst = GetModuleHandleW(None).unwrap_or_default();
+            let hwnd = CreateWindowExW(
+                WS_EX_TOPMOST | WS_EX_TOOLWINDOW,
+                w!("STATIC"),
+                w!("BandProbe"),
+                WS_POPUP,
+                0,
+                0,
+                10,
+                10,
+                None,
+                None,
+                hinst,
+                None,
+            )
+            .expect("create probe popup");
+            let band = query_window_band(hwnd);
+            let _ = DestroyWindow(hwnd);
+            // Standard Win32 windows (even running as Administrator) are created in ZBID_DESKTOP (1)
+            assert_eq!(band, Some(1));
+        }
+    }
+}

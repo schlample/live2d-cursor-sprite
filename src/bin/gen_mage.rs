@@ -18,6 +18,7 @@ const DEFAULT_BASE_URL: &str = "https://generativelanguage.googleapis.com";
 
 struct CliArgs {
     out_dir: PathBuf,
+    skin_name: Option<String>,
     model: String,
     image_size: String,
     theme_hint: String,
@@ -29,6 +30,7 @@ struct CliArgs {
 fn parse_args() -> CliArgs {
     let mut args = CliArgs {
         out_dir: PathBuf::from("assets/mage"),
+        skin_name: None,
         model: DEFAULT_MODEL.to_string(),
         image_size: "1K".to_string(),
         theme_hint: "cute starlight apprentice mage with oversized pointed witch hat, flowing indigo starry cloak, and ornate wooden starlight magic wand".to_string(),
@@ -43,6 +45,11 @@ fn parse_args() -> CliArgs {
             "--out" => {
                 if let Some(v) = it.next() {
                     args.out_dir = PathBuf::from(v);
+                }
+            }
+            "--name" => {
+                if let Some(v) = it.next() {
+                    args.skin_name = Some(v);
                 }
             }
             "--model" => {
@@ -331,7 +338,11 @@ fn clean_existing_png_in_place(path: &Path) -> Result<(u32, u32, f32), String> {
     Ok((w, h, ratio))
 }
 
-fn pack_local_assets(out_dir: &Path, source_model: &str) -> Result<(), String> {
+fn pack_local_assets(
+    out_dir: &Path,
+    source_model: &str,
+    skin_name_override: Option<&str>,
+) -> Result<(), String> {
     if !out_dir.exists() {
         return Err(format!("目录不存在: {}", out_dir.display()));
     }
@@ -566,8 +577,21 @@ fn pack_local_assets(out_dir: &Path, source_model: &str) -> Result<(), String> {
 
         // Place MiniArrow pointer cleanly at upper-left corner of character margin
         let hotspot = [0.16, 0.14];
+        let dir_label = out_dir
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or("custom_skin");
+        let resolved_name = skin_name_override
+            .map(|s| s.to_string())
+            .unwrap_or_else(|| {
+                if dir_label == "fat_fish" {
+                    "DeepSeek 大肥鱼 (Banana 3 完整拆层 + 铁盆专武)".to_string()
+                } else {
+                    format!("{dir_label} (Banana 3 完整拆层 + 铁盆专武)")
+                }
+            });
         let manifest = SkinManifest {
-            name: "DeepSeek 大肥鱼 (Banana 3 完整拆层 + 铁盆专武)".to_string(),
+            name: resolved_name,
             source_model: source_model.to_string(),
             canvas_size: body_b.width,
             display_size: 152,
@@ -911,7 +935,11 @@ fn main() {
     let args = parse_args();
 
     if args.pack_only {
-        if let Err(e) = pack_local_assets(&args.out_dir, "gemini-nano-banana-3-web") {
+        if let Err(e) = pack_local_assets(
+            &args.out_dir,
+            "gemini-nano-banana-3-web",
+            args.skin_name.as_deref(),
+        ) {
             eprintln!("打包失败: {e}");
             std::process::exit(1);
         }

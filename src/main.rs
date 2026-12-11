@@ -15,7 +15,7 @@ use mage_cursor::profile::{
     RGB_BOWL_UNLOCK_BONKS,
 };
 use mage_cursor::renderer::MageRenderer;
-use mage_cursor::skin::{LayerRole, LoadedSkin};
+use mage_cursor::skin::{BuiltinSkin, LayerRole, LoadedSkin};
 use mage_cursor::state::{InputSnapshot, MageEngineState};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicU64, Ordering};
@@ -48,6 +48,8 @@ static NEED_READD_TRAY: AtomicBool = AtomicBool::new(false);
 static PENDING_WHEEL: AtomicI32 = AtomicI32::new(0);
 static PENDING_KEYS: AtomicU32 = AtomicU32::new(0);
 static PENDING_SIZE_CHANGE: AtomicU32 = AtomicU32::new(0);
+static PENDING_SKIN_CHANGE: AtomicU32 = AtomicU32::new(0);
+static ACTIVE_BUILTIN_SKIN: AtomicU32 = AtomicU32::new(0);
 static PENDING_DEMO_ALERT: AtomicU32 = AtomicU32::new(0); // 1 = lunch demo, 2 = offwork demo
 static CURRENT_DISPLAY_SIZE: AtomicU32 = AtomicU32::new(152);
 static PROFILE_DIRTY: AtomicBool = AtomicBool::new(false);
@@ -89,6 +91,7 @@ fn fish_title_from_pct(pct: u32) -> &'static str {
 #[derive(Clone)]
 struct CliOptions {
     skin_dir: Option<PathBuf>,
+    builtin_skin: Option<BuiltinSkin>,
     display_size: Option<u32>,
     fps: u32,
     hide_os_cursor: bool,
@@ -99,6 +102,7 @@ struct CliOptions {
 fn parse_cli() -> CliOptions {
     let mut opts = CliOptions {
         skin_dir: None,
+        builtin_skin: None,
         display_size: None,
         fps: 60,
         hide_os_cursor: true,
@@ -111,7 +115,17 @@ fn parse_cli() -> CliOptions {
         match arg.as_str() {
             "--skin" => {
                 if let Some(v) = it.next() {
-                    opts.skin_dir = Some(PathBuf::from(v));
+                    let p = PathBuf::from(&v);
+                    if p.join("manifest.json").exists() {
+                        opts.skin_dir = Some(p);
+                        opts.builtin_skin = None;
+                    } else if let Some(b) = BuiltinSkin::from_id(&v) {
+                        opts.builtin_skin = Some(b);
+                        opts.skin_dir = None;
+                    } else {
+                        opts.skin_dir = Some(p);
+                        opts.builtin_skin = None;
+                    }
                 }
             }
             "--size" => {
@@ -131,10 +145,14 @@ fn parse_cli() -> CliOptions {
             "--no-muyu" => opts.muyu_mode = false,
             "--help" | "-h" => {
                 show_info_box(
-                    "DeepSeek 大肥鱼光标 - 参数与快捷键",
-                    "用法:\n  mage_cursor [--skin 目录] [--size 152] [--fps 60] [--no-hide] [--no-muyu]\n\n\
-                     快捷键（也可在右下角托盘图标右键操作）:\n\
-                       Ctrl + Alt + M  切换原生指针 / 大肥鱼\n\
+                    "Live2D 桌面宠物光标 - 参数与快捷键",
+                    "用法:\n  mage_cursor [--skin fat_fish|hajimi|dragon_girl|目录] [--size 152] [--fps 60] [--no-hide] [--no-muyu]\n\n\
+                     内置皮肤（右键右下角托盘图标可随时热切换）:\n\
+                       • fat_fish     DeepSeek 大肥鱼\n\
+                       • hajimi       哈基米猫娘\n\
+                       • dragon_girl  白紫龙娘\n\n\
+                     快捷键:\n\
+                       Ctrl + Alt + M  切换原生指针 / 桌宠光标\n\
                        Ctrl + Alt + K  开关赛博敲饭盆模式\n\
                        Ctrl + Alt + P  一键抓拍「违规证件照」写入剪贴板\n\
                        Ctrl + Alt + Q  安全退出并还原原生指针",
@@ -157,6 +175,7 @@ fn to_wide_null(s: &str) -> Vec<u16> {
 fn show_error_box(title: &str, msg: &str) {
     use windows::core::PCWSTR;
     use windows::Win32::UI::WindowsAndMessaging::{MessageBoxW, MB_ICONERROR, MB_OK};
+    restore_system_cursors_global();
     let t = to_wide_null(title);
     let m = to_wide_null(msg);
     unsafe {
@@ -173,6 +192,7 @@ fn show_error_box(title: &str, msg: &str) {
 fn show_info_box(title: &str, msg: &str) {
     use windows::core::PCWSTR;
     use windows::Win32::UI::WindowsAndMessaging::{MessageBoxW, MB_ICONINFORMATION, MB_OK};
+    restore_system_cursors_global();
     let t = to_wide_null(title);
     let m = to_wide_null(msg);
     unsafe {
@@ -354,8 +374,9 @@ fn create_tray_icon_from_skin(
 
 #[cfg(windows)]
 fn run_windows_app(
-    opts: CliOptions,
+    mut opts: CliOptions,
     mut skin: LoadedSkin,
+    active_builtin: Option<BuiltinSkin>,
     mut profile: UserProfile,
     mut current_dpi: f32,
     init_mon_bounds: [i32; 4],
@@ -379,7 +400,8 @@ fn run_windows_app(
         RAWINPUTHEADER, RIDEV_INPUTSINK, RIDEV_REMOVE, RID_INPUT, RIM_TYPEKEYBOARD, RIM_TYPEMOUSE,
     };
     use windows::Win32::UI::Shell::{
-        Shell_NotifyIconW, NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NOTIFYICONDATAW,
+        Shell_NotifyIconW, NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NIM_MODIFY,
+        NOTIFYICONDATAW,
     };
     use windows::Win32::UI::WindowsAndMessaging::{
         AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyIcon, DestroyMenu,
@@ -422,6 +444,9 @@ fn run_windows_app(
     const MENU_SIZE_SMALL: usize = 1010;
     const MENU_SIZE_MEDIUM: usize = 1011;
     const MENU_SIZE_LARGE: usize = 1012;
+    const MENU_SKIN_FAT_FISH: usize = 1050;
+    const MENU_SKIN_HAJIMI: usize = 1051;
+    const MENU_SKIN_DRAGON_GIRL: usize = 1052;
     const MENU_OPEN_CONFIG: usize = 1020;
     const MENU_ABOUT: usize = 1021;
     const MENU_QUIT: usize = 1099;
@@ -523,7 +548,7 @@ fn run_windows_app(
             menu,
             MF_STRING | chk(enabled),
             MENU_TOGGLE_ENABLED,
-            "启用大肥鱼光标 (Ctrl+Alt+M)",
+            "启用桌宠光标 (Ctrl+Alt+M)",
         );
         append_str(
             menu,
@@ -549,6 +574,21 @@ fn run_windows_app(
             MENU_TOGGLE_FS_PAUSE,
             "全屏视频/游戏自动暂停",
         );
+
+        let builtins = BuiltinSkin::available();
+        if !builtins.is_empty() {
+            let active_skin = BuiltinSkin::from_u32(ACTIVE_BUILTIN_SKIN.load(Ordering::Relaxed));
+            let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
+            for b in builtins {
+                let menu_id = match b {
+                    BuiltinSkin::FatFish => MENU_SKIN_FAT_FISH,
+                    BuiltinSkin::Hajimi => MENU_SKIN_HAJIMI,
+                    BuiltinSkin::DragonGirl => MENU_SKIN_DRAGON_GIRL,
+                };
+                let label = format!("切换内置皮肤: {}", b.label());
+                append_str(menu, MF_STRING | chk(active_skin == Some(b)), menu_id, &label);
+            }
+        }
 
         let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
         append_str(
@@ -606,7 +646,7 @@ fn run_windows_app(
             menu,
             MF_STRING | chk(baby_on),
             MENU_TOGGLE_BABY,
-            "幼态过重: 变身小蓝鲸 (中键 / 原地画圈)",
+            "幼态过重: 幼态变身 (中键 / 原地画圈)",
         );
 
         let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
@@ -671,6 +711,9 @@ fn run_windows_app(
             "安全退出并还原鼠标 (Ctrl+Alt+Q)",
         );
 
+        // TrackPopupMenu runs a modal Win32 message loop that blocks our main render loop;
+        // always restore native OS cursor before entering so the menu cursor is never invisible!
+        restore_system_cursors_global();
         let mut pt = POINT::default();
         let _ = GetCursorPos(&mut pt);
         let _ = SetForegroundWindow(hwnd);
@@ -762,6 +805,15 @@ fn run_windows_app(
             }
             MENU_SIZE_LARGE => {
                 PENDING_SIZE_CHANGE.store(188, Ordering::SeqCst);
+            }
+            MENU_SKIN_FAT_FISH => {
+                PENDING_SKIN_CHANGE.store(BuiltinSkin::FatFish.to_u32(), Ordering::SeqCst);
+            }
+            MENU_SKIN_HAJIMI => {
+                PENDING_SKIN_CHANGE.store(BuiltinSkin::Hajimi.to_u32(), Ordering::SeqCst);
+            }
+            MENU_SKIN_DRAGON_GIRL => {
+                PENDING_SKIN_CHANGE.store(BuiltinSkin::DragonGirl.to_u32(), Ordering::SeqCst);
             }
             MENU_OPEN_CONFIG => {
                 open_config_folder_in_explorer();
@@ -951,8 +1003,12 @@ fn run_windows_app(
         ROAM_ENABLED.store(profile.roam_enabled, Ordering::SeqCst);
         AUTO_PAUSE_FS.store(opts.auto_pause_fullscreen, Ordering::SeqCst);
         CURRENT_DISPLAY_SIZE.store(skin.display_size, Ordering::Relaxed);
+        ACTIVE_BUILTIN_SKIN.store(
+            active_builtin.map(|b| b.to_u32()).unwrap_or(0),
+            Ordering::Relaxed,
+        );
 
-        let custom_hicon = create_tray_icon_from_skin(&skin);
+        let mut custom_hicon = create_tray_icon_from_skin(&skin);
         let tray_hicon =
             custom_hicon.unwrap_or_else(|| LoadIconW(None, IDI_APPLICATION).unwrap_or_default());
         let mut nid = NOTIFYICONDATAW {
@@ -964,7 +1020,12 @@ fn run_windows_app(
             hIcon: tray_hicon,
             ..Default::default()
         };
-        let tip = "DeepSeek 大肥鱼光标（右键菜单 / Ctrl+Alt+P 抓拍证件照）";
+        let tip = format!(
+            "{}（右键切皮肤 / Ctrl+Alt+P 抓拍证件照）",
+            active_builtin
+                .map(|b| b.label())
+                .unwrap_or(skin.manifest.name.as_str())
+        );
         for (dst, ch) in nid.szTip.iter_mut().zip(tip.encode_utf16()) {
             *dst = ch;
         }
@@ -1014,11 +1075,14 @@ fn run_windows_app(
 
         let mut last_tick = Instant::now();
         let mut fast_env_tick = Instant::now();
+        let mut occ_check_tick = Instant::now();
         let mut context_check_tick = Instant::now();
         let mut topmost_keepalive_tick = Instant::now();
         let mut save_tick = Instant::now();
         let mut paused_by_fullscreen = false;
         let mut occluded_by_uac = false;
+        let mut occlusion_hold_timer: f32 = 0.0;
+        let mut last_occ_pos: (i32, i32) = (i32::MIN, i32::MIN);
         let mut overlay_visible = true;
         let mut current_app_ctx = AppContext::Normal;
         let mut current_late_night = is_late_night();
@@ -1045,12 +1109,51 @@ fn run_windows_app(
                 show_info_box("DeepSeek 大肥鱼 - 今日搬砖与含鱼量日报", &report);
             }
 
+            // Hot-switch built-in skin from tray menu (FatFish / Hajimi / DragonGirl)
+            let req_skin_u32 = PENDING_SKIN_CHANGE.swap(0, Ordering::SeqCst);
+            if let Some(target_builtin) = BuiltinSkin::from_u32(req_skin_u32) {
+                if let Ok(reloaded) = LoadedSkin::load_builtin_with_dpi(
+                    target_builtin,
+                    Some(skin.display_size),
+                    current_dpi,
+                ) {
+                    opts.skin_dir = None;
+                    opts.builtin_skin = Some(target_builtin);
+                    ACTIVE_BUILTIN_SKIN.store(target_builtin.to_u32(), Ordering::Relaxed);
+                    skin = reloaded;
+                    layer_specs = skin.layers.iter().map(|l| l.spec.clone()).collect();
+                    engine.has_side_walk_frames = skin.peek_poses.contains_key("walk_1")
+                        && skin.peek_poses.contains_key("walk_2");
+                    engine.has_side_walk_3 = skin.peek_poses.contains_key("walk_3");
+                    engine.has_side_walk_4 = skin.peek_poses.contains_key("walk_4");
+                    update_bowl_top_offset(&mut engine, &skin, &layer_specs);
+                    if let Some(new_icon) = create_tray_icon_from_skin(&skin) {
+                        let old_icon = custom_hicon.replace(new_icon);
+                        nid.hIcon = new_icon;
+                        nid.szTip.fill(0);
+                        let new_tip = format!(
+                            "{}（右键切皮肤 / Ctrl+Alt+P 抓拍证件照）",
+                            target_builtin.label()
+                        );
+                        for (dst, ch) in nid.szTip.iter_mut().zip(new_tip.encode_utf16()) {
+                            *dst = ch;
+                        }
+                        let _ = Shell_NotifyIconW(NIM_MODIFY, &nid);
+                        if let Some(old) = old_icon {
+                            let _ = DestroyIcon(old);
+                        }
+                    }
+                    profile.selected_skin = Some(target_builtin.id().to_string());
+                    profile.save();
+                }
+            }
+
             // Hot-reload display size from tray menu (Small / Medium / Large)
             let new_sz = PENDING_SIZE_CHANGE.swap(0, Ordering::SeqCst);
             if new_sz > 0 {
                 let mut reload_opts = opts.clone();
                 reload_opts.display_size = Some(new_sz);
-                if let Ok(reloaded) = load_skin_from_options(&reload_opts, current_dpi) {
+                if let Ok((reloaded, _)) = load_skin_from_options(&reload_opts, current_dpi) {
                     skin = reloaded;
                     layer_specs = skin.layers.iter().map(|l| l.spec.clone()).collect();
                     engine.has_side_walk_frames = skin.peek_poses.contains_key("walk_1")
@@ -1084,19 +1187,18 @@ fn run_windows_app(
                 engine.trigger_server_busy();
             }
 
-            // 250ms clock, monitor DPI, and UAC topmost occlusion check
+            // 250ms clock and per-monitor DPI check
             if fast_env_tick.elapsed() >= Duration::from_millis(250) {
                 fast_env_tick = Instant::now();
                 current_schedule = detect_schedule_alert();
                 let (cx_chk, cy_chk) = poll_cursor_pos();
-                occluded_by_uac = is_cursor_occluded_by_uac_topmost(hwnd.0 as isize, cx_chk, cy_chk);
                 let (mon_dpi, mon_bounds) = query_monitor_dpi_and_bounds(cx_chk, cy_chk);
                 current_mon_bounds = mon_bounds;
                 if (mon_dpi - current_dpi).abs() > 0.02 {
                     current_dpi = mon_dpi;
                     let mut reload_opts = opts.clone();
                     reload_opts.display_size = Some(skin.display_size);
-                    if let Ok(reloaded) = load_skin_from_options(&reload_opts, current_dpi) {
+                    if let Ok((reloaded, _)) = load_skin_from_options(&reload_opts, current_dpi) {
                         skin = reloaded;
                         layer_specs = skin.layers.iter().map(|l| l.spec.clone()).collect();
                         engine.has_side_walk_frames = skin.peek_poses.contains_key("walk_1")
@@ -1212,14 +1314,44 @@ fn run_windows_app(
                 );
                 BABY_WHALE_ACTIVE.store(engine.baby_whale_mode, Ordering::Relaxed);
 
-                // Safe OS cursor visibility: unhide native cursor while Fat Fish is roaming on the titlebar
-                // OR when the cursor hovers over an elevated UAC topmost window!
-                let should_hide_os =
-                    opts.hide_os_cursor && !engine.is_detached_roaming() && !occluded_by_uac;
-                if should_hide_os && !cursor_guard.is_hidden() {
-                    cursor_guard.hide_system_cursors();
-                } else if !should_hide_os && cursor_guard.is_hidden() {
-                    cursor_guard.restore_system_cursors();
+                let any_mouse_down = left_down || right_down || middle_down;
+
+                // Zero-lag higher-Z-Band / higher-Z-order occlusion check (Taskbar, Taskbar Thumbnail
+                // Preview, Start Menu, Tray Overflow, Alt+Tab, Task Manager, UAC, etc.):
+                // COMPLETELY FROZEN while any mouse button is held down so we NEVER call
+                // `SPI_SETCURSORS` / `SetSystemCursor` / `SetWindowPos` in the middle of an active
+                // Explorer OLE file drag-and-drop (`DoDragDrop`) or window resize/move!
+                if !any_mouse_down {
+                    if (cx, cy) != last_occ_pos
+                        || occ_check_tick.elapsed() >= Duration::from_millis(80)
+                    {
+                        last_occ_pos = (cx, cy);
+                        occ_check_tick = frame_start;
+                        occluded_by_uac = is_cursor_occluded_by_uac_topmost(
+                            hwnd.0 as isize,
+                            cx,
+                            cy,
+                            current_dpi,
+                        );
+                    }
+                    if occluded_by_uac {
+                        occlusion_hold_timer = 0.14;
+                    } else if occlusion_hold_timer > 0.0 {
+                        occlusion_hold_timer = (occlusion_hold_timer - dt).max(0.0);
+                    }
+                }
+                let effective_occluded = occluded_by_uac || occlusion_hold_timer > 0.0;
+
+                // Safe OS cursor visibility: never mutate global system cursor tables mid-click/mid-drag!
+                if !any_mouse_down {
+                    let should_hide_os = opts.hide_os_cursor
+                        && !engine.is_detached_roaming()
+                        && !effective_occluded;
+                    if should_hide_os && !cursor_guard.is_hidden() {
+                        cursor_guard.hide_system_cursors();
+                    } else if !should_hide_os && cursor_guard.is_hidden() {
+                        cursor_guard.restore_system_cursors();
+                    }
                 }
 
                 // Persist stats & handle 100 / 500 / 1000-bonk milestone unlocks!
@@ -1325,8 +1457,8 @@ fn run_windows_app(
                     ULW_ALPHA,
                 );
 
-                // Low-frequency 2.0s topmost Z-order keepalive (eliminates redundant per-frame SetWindowPos!)
-                if topmost_keepalive_tick.elapsed() >= Duration::from_secs(2) {
+                // Low-frequency 2.0s topmost Z-order keepalive (skipped during active mouse drag!)
+                if !any_mouse_down && topmost_keepalive_tick.elapsed() >= Duration::from_secs(2) {
                     topmost_keepalive_tick = Instant::now();
                     let _ = SetWindowPos(
                         hwnd,
@@ -1416,27 +1548,54 @@ fn update_bowl_top_offset(
     }
 }
 
-fn load_skin_from_options(opts: &CliOptions, dpi_scale: f32) -> Result<LoadedSkin, String> {
+fn load_skin_from_options(
+    opts: &CliOptions,
+    dpi_scale: f32,
+) -> Result<(LoadedSkin, Option<BuiltinSkin>), String> {
     if let Some(ref dir) = opts.skin_dir {
-        return LoadedSkin::load_with_dpi(dir, opts.display_size, dpi_scale);
+        let skin = LoadedSkin::load_with_dpi(dir, opts.display_size, dpi_scale)?;
+        return Ok((skin, None));
     }
 
-    for candidate in ["assets/fat_fish", "assets/cat_mage", "assets/mage"] {
+    if let Some(builtin) = opts.builtin_skin {
+        if builtin.is_embedded() {
+            let skin = LoadedSkin::load_builtin_with_dpi(builtin, opts.display_size, dpi_scale)?;
+            return Ok((skin, Some(builtin)));
+        }
+        let ext = PathBuf::from("assets").join(builtin.id());
+        if ext.join("manifest.json").exists() {
+            let skin = LoadedSkin::load_with_dpi(&ext, opts.display_size, dpi_scale)?;
+            return Ok((skin, None));
+        }
+        return Err(format!(
+            "皮肤 `{}` 未内嵌在当前 exe 中，且未找到外部目录 {}",
+            builtin.id(),
+            ext.display()
+        ));
+    }
+
+    if let Some(default_builtin) = BuiltinSkin::available().into_iter().next() {
+        let skin =
+            LoadedSkin::load_builtin_with_dpi(default_builtin, opts.display_size, dpi_scale)?;
+        return Ok((skin, Some(default_builtin)));
+    }
+
+    for candidate in [
+        "assets/fat_fish",
+        "assets/hajimi",
+        "assets/dragon_girl",
+        "assets/cat_mage",
+        "assets/mage",
+    ] {
         let p = PathBuf::from(candidate);
         if p.join("manifest.json").exists() {
-            return LoadedSkin::load_with_dpi(&p, opts.display_size, dpi_scale);
+            let skin = LoadedSkin::load_with_dpi(&p, opts.display_size, dpi_scale)?;
+            return Ok((skin, None));
         }
     }
 
-    #[cfg(feature = "embed-fat-fish")]
-    {
-        return LoadedSkin::load_embedded_fat_fish_with_dpi(opts.display_size, dpi_scale);
-    }
-
-    #[cfg(not(feature = "embed-fat-fish"))]
-    {
-        LoadedSkin::load_with_dpi(&PathBuf::from("assets/fat_fish"), opts.display_size, dpi_scale)
-    }
+    let skin = LoadedSkin::load_with_dpi(&PathBuf::from("assets/fat_fish"), opts.display_size, dpi_scale)?;
+    Ok((skin, None))
 }
 
 #[cfg(windows)]
@@ -1468,8 +1627,9 @@ fn main() {
         Ok(h) => h,
         Err(()) => {
             show_info_box(
-                "DeepSeek 大肥鱼光标",
-                "大肥鱼光标已在后台运行中（请查看右下角托盘图标）。\n\
+                "桌宠光标（三合一版）",
+                "桌宠光标已在后台运行中（请查看右下角托盘图标）。\n\
+                 • 右键托盘图标可随时切换：大肥鱼 / 哈基米猫娘 / 白紫龙娘\n\
                  • 按 Ctrl + Alt + M 可切换显示\n\
                  • 按 Ctrl + Alt + P 可一键抓拍违规证件照",
             );
@@ -1484,22 +1644,35 @@ fn main() {
     if opts.display_size.is_none() {
         opts.display_size = Some(profile.display_size);
     }
+    if opts.skin_dir.is_none() && opts.builtin_skin.is_none() {
+        if let Some(ref saved_id) = profile.selected_skin {
+            if let Some(b) = BuiltinSkin::from_id(saved_id) {
+                if b.is_embedded() {
+                    opts.builtin_skin = Some(b);
+                }
+            }
+        }
+    }
 
     let (init_cx, init_cy) = poll_cursor_pos();
     let (init_dpi, init_bounds) = query_monitor_dpi_and_bounds(init_cx, init_cy);
 
-    let skin = match load_skin_from_options(&opts, init_dpi) {
+    let (skin, active_builtin) = match load_skin_from_options(&opts, init_dpi) {
         Ok(s) => s,
         Err(err) => {
-            show_error_box("DeepSeek 大肥鱼光标 - 启动失败", &err);
+            show_error_box("Live2D 桌面宠物光标 - 启动失败", &err);
             std::process::exit(1);
         }
     };
+    if let Some(b) = active_builtin {
+        opts.builtin_skin = Some(b);
+    }
 
     #[cfg(windows)]
     run_windows_app(
         opts,
         skin,
+        active_builtin,
         profile,
         init_dpi,
         init_bounds,
@@ -1508,7 +1681,7 @@ fn main() {
 
     #[cfg(not(windows))]
     {
-        let _ = (opts, skin, profile, init_dpi, init_bounds);
+        let _ = (opts, skin, active_builtin, profile, init_dpi, init_bounds);
         eprintln!("mage_cursor 仅支持 Windows 平台。");
     }
 }
