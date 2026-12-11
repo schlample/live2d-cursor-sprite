@@ -399,6 +399,10 @@ fn pack_local_assets(out_dir: &Path, source_model: &str) -> Result<(), String> {
         ("tease_tongue", "tease_tongue.png"),
         ("idle_yawn", "idle_yawn.png"),
         ("idle_comb", "idle_comb.png"),
+        ("walk_1", "walk_side_1.png"),
+        ("walk_2", "walk_side_2.png"),
+        ("walk_3", "walk_side_3.png"),
+        ("walk_4", "walk_side_4.png"),
     ] {
         let p = out_dir.join(fname);
         if p.exists() {

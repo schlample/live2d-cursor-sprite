@@ -998,6 +998,7 @@ mod tests {
             x: 450.0,
             y: 89.0,
             dir: 1.0,
+            walk_dist_px: 12.0,
             phase_timer: 3.0,
             sub_pose: RoamSubPose::Walk,
         };

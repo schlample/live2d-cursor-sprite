@@ -506,7 +506,7 @@ fn run_windows_app(
         let cur_sz = CURRENT_DISPLAY_SIZE.load(Ordering::Relaxed);
 
         let stat_line = format!(
-            "累计功德: {}  |  干饭打字: {}  |  惹怒: {} 次",
+            "今日功德: {}  |  今日打字: {}  |  今日惹怒: {} 次",
             bonks, keys, rages
         );
         append_str(menu, MF_STRING | MF_GRAYED, 0, &stat_line);
@@ -931,10 +931,10 @@ fn run_windows_app(
 
         let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
 
-        // Initialize atomic UI state from persisted profile
-        STAT_BONKS.store(profile.total_bonks, Ordering::Relaxed);
-        STAT_KEYS.store(profile.total_keystrokes, Ordering::Relaxed);
-        STAT_RAGES.store(profile.total_rages, Ordering::Relaxed);
+        // Initialize atomic UI state from today's daily counters (auto-reset every day at 00:00)
+        STAT_BONKS.store(profile.daily_bonks, Ordering::Relaxed);
+        STAT_KEYS.store(profile.daily_keystrokes, Ordering::Relaxed);
+        STAT_RAGES.store(profile.daily_rages, Ordering::Relaxed);
         STAT_FISH_PCT.store(profile.daily_fish_percent(), Ordering::Relaxed);
         GOLDEN_UNLOCKED.store(profile.golden_bowl_unlocked, Ordering::SeqCst);
         RGB_UNLOCKED.store(profile.rgb_bowl_unlocked, Ordering::SeqCst);
@@ -996,13 +996,17 @@ fn run_windows_app(
         let mut engine = MageEngineState::new(layer_specs.len());
         engine.muyu_mode = opts.muyu_mode && has_bowl;
         engine.custom_text_count = renderer.custom_text_count();
-        engine.merit_count = profile.total_bonks;
+        engine.merit_count = profile.daily_bonks;
         engine.bowl_style = profile.active_bowl_style();
         engine.use_golden_bowl = engine.bowl_style == BowlStyle::Gold24k;
         engine.use_merit_halo = USE_MERIT_HALO.load(Ordering::SeqCst);
         engine.daily_fish_pct = profile.daily_fish_percent();
         engine.typing_react_enabled = TYPING_REACT.load(Ordering::SeqCst);
         engine.roam_enabled = ROAM_ENABLED.load(Ordering::SeqCst);
+        engine.has_side_walk_frames =
+            skin.peek_poses.contains_key("walk_1") && skin.peek_poses.contains_key("walk_2");
+        engine.has_side_walk_3 = skin.peek_poses.contains_key("walk_3");
+        engine.has_side_walk_4 = skin.peek_poses.contains_key("walk_4");
         let mut current_mon_bounds = init_mon_bounds;
         let mut current_roam_rail = query_roam_perch_rail(hwnd.0 as isize);
         engine.set_environment(current_dpi, current_mon_bounds, current_roam_rail);
@@ -1049,6 +1053,10 @@ fn run_windows_app(
                 if let Ok(reloaded) = load_skin_from_options(&reload_opts, current_dpi) {
                     skin = reloaded;
                     layer_specs = skin.layers.iter().map(|l| l.spec.clone()).collect();
+                    engine.has_side_walk_frames = skin.peek_poses.contains_key("walk_1")
+                        && skin.peek_poses.contains_key("walk_2");
+                    engine.has_side_walk_3 = skin.peek_poses.contains_key("walk_3");
+                    engine.has_side_walk_4 = skin.peek_poses.contains_key("walk_4");
                     update_bowl_top_offset(&mut engine, &skin, &layer_specs);
                     CURRENT_DISPLAY_SIZE.store(skin.display_size, Ordering::Relaxed);
                     profile.display_size = skin.display_size;
@@ -1091,6 +1099,10 @@ fn run_windows_app(
                     if let Ok(reloaded) = load_skin_from_options(&reload_opts, current_dpi) {
                         skin = reloaded;
                         layer_specs = skin.layers.iter().map(|l| l.spec.clone()).collect();
+                        engine.has_side_walk_frames = skin.peek_poses.contains_key("walk_1")
+                            && skin.peek_poses.contains_key("walk_2");
+                        engine.has_side_walk_3 = skin.peek_poses.contains_key("walk_3");
+                        engine.has_side_walk_4 = skin.peek_poses.contains_key("walk_4");
                         update_bowl_top_offset(&mut engine, &skin, &layer_specs);
                     }
                     if renderer.set_dpi_scale(current_dpi) {
@@ -1116,14 +1128,28 @@ fn run_windows_app(
                 current_app_ctx = detect_foreground_context();
                 current_late_night = is_late_night();
                 current_today = local_ymd_string();
+                let prev_date = profile.daily_date.clone();
+                profile.ensure_today(&current_today);
+                if profile.daily_date != prev_date {
+                    // Midnight rollover -> reset all displayed daily counters cleanly to 0!
+                    STAT_BONKS.store(0, Ordering::Relaxed);
+                    STAT_KEYS.store(0, Ordering::Relaxed);
+                    STAT_RAGES.store(0, Ordering::Relaxed);
+                    STAT_FISH_PCT.store(50, Ordering::Relaxed);
+                    engine.daily_fish_pct = 50;
+                    engine.merit_count = 0;
+                    PROFILE_DIRTY.store(true, Ordering::Relaxed);
+                }
                 current_roam_rail = query_roam_perch_rail(hwnd.0 as isize);
                 engine.set_environment(current_dpi, current_mon_bounds, current_roam_rail);
 
                 if ENABLED.load(Ordering::Relaxed) && !paused_by_fullscreen {
+                    // Only count active daytime work/slacking; stop accruing slacking points when AFK >= 120s!
                     let is_coding = current_app_ctx == AppContext::Coding && engine.idle_time < 30.0;
-                    let is_slacking = engine.is_detached_roaming()
-                        || matches!(current_app_ctx, AppContext::Chat | AppContext::Browser)
-                        || engine.idle_time >= 20.0;
+                    let is_slacking = engine.idle_time < 120.0
+                        && (engine.is_detached_roaming()
+                            || matches!(current_app_ctx, AppContext::Chat | AppContext::Browser)
+                            || engine.idle_time >= 20.0);
                     if is_coding || is_slacking {
                         profile.record_context_sample(is_coding, is_slacking, &current_today);
                         let pct = profile.daily_fish_percent();
@@ -1200,7 +1226,7 @@ fn run_windows_app(
                 let is_coding = current_app_ctx == AppContext::Coding;
                 if engine.bonk_recorded_this_frame {
                     let (u_gold, u_rgb, u_halo) = profile.record_bonk(is_coding, &current_today);
-                    STAT_BONKS.store(profile.total_bonks, Ordering::Relaxed);
+                    STAT_BONKS.store(profile.daily_bonks, Ordering::Relaxed);
                     let pct = profile.daily_fish_percent();
                     STAT_FISH_PCT.store(pct, Ordering::Relaxed);
                     engine.daily_fish_pct = pct;
@@ -1225,13 +1251,13 @@ fn run_windows_app(
                     }
                 }
                 if engine.rage_recorded_this_frame {
-                    profile.record_rage();
-                    STAT_RAGES.store(profile.total_rages, Ordering::Relaxed);
+                    profile.record_rage(&current_today);
+                    STAT_RAGES.store(profile.daily_rages, Ordering::Relaxed);
                     PROFILE_DIRTY.store(true, Ordering::Relaxed);
                 }
                 if keys_raw > 0 {
                     profile.record_keystrokes(keys_raw as u64, is_coding, &current_today);
-                    STAT_KEYS.store(profile.total_keystrokes, Ordering::Relaxed);
+                    STAT_KEYS.store(profile.daily_keystrokes, Ordering::Relaxed);
                     let pct = profile.daily_fish_percent();
                     STAT_FISH_PCT.store(pct, Ordering::Relaxed);
                     engine.daily_fish_pct = pct;
@@ -1244,8 +1270,8 @@ fn run_windows_app(
                     let (stamp_text, is_pass, is_red_bg) = engine.compliance_verdict();
                     let pct = profile.daily_fish_percent();
                     let line1 = format!(
-                        "累计功德: {}  |  干饭击键: {}  |  惹怒砸盆: {} 次",
-                        profile.total_bonks, profile.total_keystrokes, profile.total_rages
+                        "今日功德: {}  |  今日击键: {}  |  今日惹怒: {} 次",
+                        profile.daily_bonks, profile.daily_keystrokes, profile.daily_rages
                     );
                     let line2 = format!(
                         "今日含鱼量: {}% ({})  •  DeepSeek 大肥鱼实时抓拍",
@@ -1381,7 +1407,7 @@ fn update_bowl_top_offset(
     skin: &LoadedSkin,
     layer_specs: &[mage_cursor::skin::LayerSpec],
 ) {
-    engine.feet_offset_y = (0.87 - skin.manifest.hotspot[1]) * skin.display_size as f32;
+    engine.feet_offset_y = (0.918 - skin.manifest.hotspot[1]) * skin.display_size as f32;
     if let Some(bowl_spec) = layer_specs.iter().find(|l| l.role == LayerRole::Bowl) {
         let bx = (bowl_spec.pivot[0] - skin.manifest.hotspot[0]) * skin.display_size as f32;
         let by =

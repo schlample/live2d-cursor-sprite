@@ -113,29 +113,33 @@
                    }
                ],
     "head_variants":  {
-                          "bonk":  "head_bonk.png",
-                          "panic":  "head_panic.png",
-                          "smug":  "head_smug.png",
-                          "loading":  "head_loading.png",
-                          "blink":  "head_blink.png",
                           "angry":  "head_angry.png",
                           "laugh":  "head_laugh.png",
-                          "idle":  "head_idle.png"
+                          "idle":  "head_idle.png",
+                          "blink":  "head_blink.png",
+                          "smug":  "head_smug.png",
+                          "bonk":  "head_bonk.png",
+                          "loading":  "head_loading.png",
+                          "panic":  "head_panic.png"
                       },
     "body_variants":  {
-                          "sleep":  "body_sleep.png",
                           "hold_bowl":  "body_hold_bowl.png",
+                          "sleep":  "body_sleep.png",
                           "eat":  "body_eat.png"
                       },
     "peek_poses":  {
-                       "sulk_back":  "sulk_back.png",
-                       "idle_yawn":  "idle_yawn.png",
-                       "up":  "peek_up.png",
-                       "idle_comb":  "idle_comb.png",
                        "side":  "peek_side.png",
                        "sleep_flat":  "sleep_flat.png",
-                       "tease_tongue":  "tease_tongue.png",
                        "baby_whale":  "baby_whale.png",
-                       "down":  "peek_down.png"
+                       "idle_comb":  "idle_comb.png",
+                       "walk_1":  "walk_side_1.png",
+                       "walk_3":  "walk_side_3.png",
+                       "up":  "peek_up.png",
+                       "sulk_back":  "sulk_back.png",
+                       "walk_2":  "walk_side_2.png",
+                       "idle_yawn":  "idle_yawn.png",
+                       "tease_tongue":  "tease_tongue.png",
+                       "down":  "peek_down.png",
+                       "walk_4":  "walk_side_4.png"
                    }
 }

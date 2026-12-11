@@ -3,3 +3,4 @@
 /.fat_fish_data/
 .env
 *.log
+assets/*/Gemini_Generated_Image_*.png

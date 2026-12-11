@@ -516,3 +516,37 @@
   - Added stress-test render unit test `renderer::tests::hierarchical_rigging_stress_renders_seamlessly` (5/5 tests passed, 0 warnings) and visually inspected both `_verify_roam_walk.png` and `_verify_dizzy_zoom.png`, confirming seamless sub-pixel neck/hair/bowl alignment.
   - Rebuilt standalone Release binary & zip package, and pushed fix commit to `origin/main`.
 
+## 2026-12-11 08:47
+- **User Feedback & Requirements**:
+  1. Reset 10-hit bonk rage count immediately on mouse move or short pause (`>1.2s`), and make cumulative tray/ID-photo stats daily-reset (starting from `0` every calendar day) while fixing overnight AFK slacking inflation.
+  2. Disable awkward mid-screen sideways peeking (`peek_side`) during typing (keep `peek_down` above, `peek_up` below, and steady `body_eat` otherwise).
+  3. Keep one calm, steady state while typing (no floating text popup spam, no `"服务器繁忙"` overload triggers, no wandering off to roam, and reset `idle_time` on every keystroke).
+  4. Cap automatic `"服务器繁忙"` overload triggers to at most once every 5 minutes (`300s`) using true fixed burst windows instead of self-extending timers.
+  5. Add true side-profile step-by-step walking support (`walk_side_1.png` / `walk_side_2.png`) driven by horizontal travel distance (`18px` per stride) with auto-mirroring, `gen_mage` auto-packing, and Banana 3 prompts.
+- **Completed Work**:
+  - Updated `src/profile.rs` & `src/main.rs`: added `daily_rages`, switched tray header & ID-photo footer to daily-reset counters (`今日功德 / 今日打字 / 今日惹怒`) with live midnight rollover reset, stopped accruing slacking points when AFK `>= 120s`, sanitized overnight AFK slacking inflation on load, and wired `has_side_walk_frames` / `has_side_walk_3`.
+  - Updated `src/state.rs`: added `last_bonk_pos` (`>14px` move) & `1.2s` pause reset for `bonk_rage_count`, removed `SideLeft`/`SideRight` typing triggers, locked steady typing pose (`typing_active_timer = 3.0s`, zero popups, zero server-busy, resets `idle_time = 0.0` & wakes roaming), enforced `SERVER_BUSY_AUTO_COOLDOWN = 300.0s` with fixed burst windows, and implemented displacement-driven side-profile walk stride (`walk_1` <-> `walk_2` every `18px` with stride cadence velocity & vertical plant arc).
+  - Updated `src/bin/gen_mage.rs` to auto-clean & register `walk_side_1.png`, `walk_side_2.png`, and optional `walk_side_3.png`, and added Section 9 copy-paste Nano Banana 3 prompts to `FAT_FISH_PROMPTS.md`.
+  - Verified `cargo check --all-targets --features embed-fat-fish` (0 warnings) and `cargo test --lib --features embed-fat-fish` (8/8 passed); rebuilt Release `mage_cursor.exe` & `gen_mage.exe` and refreshed `dist/DeepSeek大肥鱼光标/` & `dist/DeepSeek大肥鱼光标.zip`.
+
+
+## 2026-12-11 09:20
+- **User Request**: Provided the newly generated `2x2` 4-frame side-walking sprite sheet `assets/fat_fish/Gemini_Generated_Image_bumd2qbumd2qbumd.png` (`2048x2048` 32-bit RGBA) to fix multi-turn proportion/outfit drift and complete the top-edge step-by-step side-walking animation.
+- **Completed Work**:
+  - **Pixel-Exact Quadrant Slicing & Baseline Alignment**:
+    - Measured 1px-exact alpha bounds (`alpha >= 16`) and cranium/headband horizontal center (`12%..42%` height band) of `base.png` (`H=1618`, shoe ground `y=1894`, `root_px=1030`) and all 4 quadrants of `Gemini_Generated_Image_bumd2qbumd2qbumd.png`.
+    - Applied a single uniform scale (`S = 1.84914`, preserving natural `+18px` passing-pose head rise on Frames 2 & 4) to slice `TL -> walk_side_1.png` (Open Stride A), `TR -> walk_side_2.png` (Passing Pose A), `BL -> walk_side_3.png` (Open Stride B), and `BR -> walk_side_4.png` (Passing Pose B) onto `2048x2048` transparent PNGs with planted shoe soles locked at `y = 1894.0` and torso/head axis locked at `x = 1030.0`.
+  - **Asset Packing & Embedded Single-File Sync**:
+    - Registered `("walk_4", "walk_side_4.png")` in `src/bin/gen_mage.rs`, executed `gen_mage.exe --pack-only --out assets\fat_fish`, downscaled all 4 walk frames to `512x512` into `assets/fat_fish_embedded/`, synced BOM-free `manifest.json` (`13` `peek_poses`), and added `walk_side_1..4.png` to `LoadedSkin::load_embedded_fat_fish_with_dpi` in `src/skin.rs`.
+  - **4-Frame Displacement-Driven Walk Cycle & Ledge Footing Calibration**:
+    - Added `has_side_walk_4` to `MageEngineState` (`src/state.rs`) and wired it at startup + size/DPI hot-reloads (`src/main.rs`).
+    - Upgraded `RoamSubPose::Walk` to cycle `walk_1 -> walk_2 -> walk_3 -> walk_4` every `13.0` logical px (`26.0px` per footstep, `52.0px` per full 4-frame stride) with smooth mid-stride passing velocity curve, automatic horizontal direction mirroring (`flip_x = dir > 0.0` around `x = 1030`), zero artificial wobble, and calibrated `feet_offset_y` (`0.918`) so her shoes rest flush on top of window titlebars and the taskbar rail.
+  - **Verification & Packaging**:
+    - `cargo check --all-targets --features embed-fat-fish` (0 warnings) and `cargo test --lib --features embed-fat-fish` (8/8 unit tests passed).
+    - Rebuilt & updated `dist/DeepSeek大肥鱼光标_单文件版.exe` (`4.44 MB`), `dist/DeepSeek大肥鱼光标/DeepSeek大肥鱼光标.exe`, and `dist/DeepSeek大肥鱼光标.zip` (`7.29 MB`).
+
+## 2026-12-11 09:48
+- **User Request**: Push the latest updates to the remote repository (`origin/main`).
+- **Completed Work**:
+  - Added `assets/*/Gemini_Generated_Image_*.png` to `.gitignore` so raw unsliced Gemini downloads stay intact locally without bloating the repository.
+  - Staged and committed the 4-frame side-walking animation (`walk_side_1..4.png` in `assets/fat_fish/` and `assets/fat_fish_embedded/`), daily counter reset, steady typing mode, 5-minute server-busy cap, and ledge footing calibration, and pushed fast-forward to `origin/main` (`https://github.com/schlample/live2d-cursor-sprite.git`).

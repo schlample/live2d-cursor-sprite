@@ -45,13 +45,15 @@ pub struct UserProfile {
     #[serde(default)]
     pub custom_texts: Vec<String>,
 
-    /// Daily work vs. slacking ("含鱼量") report counters, auto-reset per calendar day
+    /// Daily work vs. slacking ("含鱼量") & daily counters, auto-reset to 0 every calendar day
     #[serde(default)]
     pub daily_date: String,
     #[serde(default)]
     pub daily_bonks: u64,
     #[serde(default)]
     pub daily_keystrokes: u64,
+    #[serde(default)]
+    pub daily_rages: u64,
     #[serde(default)]
     pub daily_coding_points: u64,
     #[serde(default)]
@@ -85,6 +87,7 @@ impl Default for UserProfile {
             daily_date: String::new(),
             daily_bonks: 0,
             daily_keystrokes: 0,
+            daily_rages: 0,
             daily_coding_points: 0,
             daily_slack_points: 0,
         }
@@ -149,6 +152,12 @@ impl UserProfile {
                 prof.use_golden_bowl = prof.active_bowl_style() == BowlStyle::Gold24k;
                 prof.display_size = prof.display_size.clamp(96, 220);
                 prof.ensure_today(today);
+                // Sanitize any overnight AFK slacking inflation from earlier builds
+                let max_reasonable_slack =
+                    (prof.daily_bonks * 6 + prof.daily_keystrokes * 3 + 120).max(200);
+                if prof.daily_slack_points > max_reasonable_slack {
+                    prof.daily_slack_points = max_reasonable_slack;
+                }
                 return prof;
             }
         }
@@ -176,6 +185,7 @@ impl UserProfile {
             self.daily_date = today.to_string();
             self.daily_bonks = 0;
             self.daily_keystrokes = 0;
+            self.daily_rages = 0;
             self.daily_coding_points = 0;
             self.daily_slack_points = 0;
         }
@@ -225,8 +235,10 @@ impl UserProfile {
         (u_gold, u_rgb, u_halo)
     }
 
-    pub fn record_rage(&mut self) {
+    pub fn record_rage(&mut self, today: &str) {
+        self.ensure_today(today);
         self.total_rages = self.total_rages.saturating_add(1);
+        self.daily_rages = self.daily_rages.saturating_add(1);
     }
 
     pub fn record_keystrokes(&mut self, count: u64, is_coding: bool, today: &str) {
@@ -275,11 +287,11 @@ impl UserProfile {
         let pct = self.daily_fish_percent();
         let title = self.daily_fish_title();
         format!(
-            "📅 日期：{}\n\
+            "📅 日期：{}（每日 00:00 自动归零重新计数）\n\
              🐟 今日含鱼量：{}%（称号：【{}】）\n\n\
-             • 今日敲盆功德：{} 下（历史累计：{} 下）\n\
-             • 今日干饭击键：{} 次（历史累计：{} 次）\n\
-             • 累计惹怒砸屏：{} 次\n\
+             • 今日敲盆功德：{} 下\n\
+             • 今日干饭击键：{} 次\n\
+             • 今日惹怒砸屏：{} 次\n\
              • 搬砖专注积分：{}  |  摸鱼划水积分：{}\n\n\
              💡 里程碑解锁进度：\n\
              • [{}] 100 功德：24K 镀金传说铁盆\n\
@@ -293,10 +305,8 @@ impl UserProfile {
             pct,
             title,
             self.daily_bonks,
-            self.total_bonks,
             self.daily_keystrokes,
-            self.total_keystrokes,
-            self.total_rages,
+            self.daily_rages,
             self.daily_coding_points,
             self.daily_slack_points,
             if self.golden_bowl_unlocked { "已解锁" } else { "未解锁" },

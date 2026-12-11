@@ -284,3 +284,29 @@ STRICT FIDELITY & COMPOSITION:
 - Center neatly in the 1:1 transparent PNG canvas with ~18% transparent margin on all four sides.
 - Completely transparent background, ZERO sleepy bubbles or Zzz text drawn, ZERO drop shadow, ZERO watermark.
 ```
+
+
+
+---
+
+## 九、顶部溜达「侧身一步步走」双帧迈步差分（上传 `base.png`，1:1 + 透明背景）
+
+> 这 2 张均为 **面向左侧（90° / 四分之三侧面）的完整全身透明 PNG**，向右走时程序会自动水平镜像并按每走 `18px` 切换步态（彻底消除滑步）。生成后保存为 `walk_side_1.png` 和 `walk_side_2.png` 放入 `f:\code\mouse\assets\fat_fish\`，运行 `.\target\release\gen_mage.exe --pack-only --out assets\fat_fish` 即可自动识别生效！
+
+1. **保存为 `walk_side_1.png`（侧身迈步第 1 帧 —— 面向左侧，左脚向前迈出、右脚在后蹬地）**：
+```text
+Transform the chibi blue whale-girl maid from base.png into a full-body 2D anime cel-shaded SIDE-PROFILE walking sprite (Frame 1 of a 2-frame walk cycle), facing strictly to the LEFT in a lively three-quarter side profile: she is mid-stride walking cheerfully to the left with her LEFT leg stepped clearly forward and her RIGHT leg extended backward pushing off, her arms swinging naturally in opposition (right arm swinging forward, left arm swinging back), her cute smiling face turned toward the left with bright sapphire eyes, her wavy blue-to-cyan hair and plump deep-blue whale tail trailing gracefully behind her to the right!
+STRICT FIDELITY & GROUNDING:
+- Keep the EXACT same 2-head-tall chibi proportions, crisp dark outlines, cel-shading, white frilly maid headband, top ahoge, blue side ribbons, whale-fin ears, dark-navy maid dress, white whale-logo apron, white socks, and dark shoes as base.png.
+- CRITICAL ALIGNMENT: Keep the character centered horizontally and keep the bottom of her walking shoes grounded at the EXACT same baseline height (~87% down from the top of the 1:1 canvas, ~18% transparent margin above her head) so Frame 1 and Frame 2 align seamlessly with zero vertical jumping!
+- Completely transparent background, ZERO floor line, ZERO motion blur, ZERO drop shadow, ZERO text, ZERO watermark.
+```
+
+2. **保存为 `walk_side_2.png`（侧身迈步第 2 帧 —— 同机位上传 `base.png` 与刚才生成的 `walk_side_1.png`，面向左侧，右脚向前迈出、左脚在后）**：
+```text
+Using walk_side_1.png as the exact scale, position, and style reference, create Frame 2 of the 2-frame side-profile chibi walking cycle facing strictly to the LEFT: keep her head position, canvas scale, ground baseline (~87% down from the top), and art style 100% locked to walk_side_1.png, but SWAP her stride to the opposite step — her RIGHT leg is now stepped clearly forward while her LEFT leg is extended backward, her LEFT arm swings forward while her RIGHT arm swings back, and her frilly maid skirt, blue wavy hair tips, and plump deep-blue whale tail bounce slightly in the opposite phase of the walk cycle!
+STRICT FIDELITY & GROUNDING:
+- Pixel-consistent chibi proportions, dark crisp outlines, colors, white frilly maid headband, whale-fin ears, deep-navy maid dress, white apron, white socks, and dark shoes identical to walk_side_1.png and base.png.
+- Ground baseline of shoes MUST match walk_side_1.png (~87% from top of the 1:1 canvas) so alternating Frame 1 and Frame 2 looks like smooth step-by-step walking along a window titlebar.
+- Completely transparent background, ZERO floor line, ZERO motion lines, ZERO drop shadow, ZERO text, ZERO watermark.
+```

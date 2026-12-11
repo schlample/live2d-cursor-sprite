@@ -307,6 +307,22 @@ impl LoadedSkin {
                 "idle_comb.png",
                 include_bytes!("../assets/fat_fish_embedded/idle_comb.png"),
             ),
+            (
+                "walk_side_1.png",
+                include_bytes!("../assets/fat_fish_embedded/walk_side_1.png"),
+            ),
+            (
+                "walk_side_2.png",
+                include_bytes!("../assets/fat_fish_embedded/walk_side_2.png"),
+            ),
+            (
+                "walk_side_3.png",
+                include_bytes!("../assets/fat_fish_embedded/walk_side_3.png"),
+            ),
+            (
+                "walk_side_4.png",
+                include_bytes!("../assets/fat_fish_embedded/walk_side_4.png"),
+            ),
         ];
 
         let find_bytes = |name: &str| -> Result<&'static [u8], String> {
@@ -685,8 +701,8 @@ mod tests {
         assert_eq!(skin.body_variants.len(), 3, "应包含 3 套身体姿态差分");
         assert_eq!(
             skin.peek_poses.len(),
-            9,
-            "应包含 9 套焦点偷看、躺平、幼态变身与闲置/静默姿态"
+            13,
+            "应包含 13 套姿态（含 4 帧侧身行走循环、方位偷看、躺平、幼态变身与闲置/静默姿态）"
         );
         assert_eq!(
             skin.rgb_bowl_pixmaps.len(),

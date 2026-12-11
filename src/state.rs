@@ -90,6 +90,7 @@ pub enum RoamState {
         x: f32,
         y: f32,
         dir: f32,
+        walk_dist_px: f32,
         phase_timer: f32,
         sub_pose: RoamSubPose,
     },
@@ -265,15 +266,16 @@ pub struct MageEngineState {
 
     /// DeepSeek signature meme: "⚠ 服务器繁忙，请稍后再试" overload & physical bonk-reboot!
     pub server_busy_timer: f32,
-    server_busy_cooldown: f32,
+    pub server_busy_cooldown: f32,
     server_busy_smoke_accum: f32,
     wait_cursor_secs: f32,
-    typing_burst_window: f32,
-    typing_burst_keys: u32,
     scroll_burst_window: f32,
     scroll_burst_notches: f32,
     click_burst_window: f32,
     click_burst_count: u32,
+
+    /// Last cursor coordinate where a bonk landed (moving mouse resets 10-hit rage combo immediately)
+    last_bonk_pos: Option<(i32, i32)>,
 
     /// Hybrid Cursor <-> Desktop-Pet Window-Titlebar Roaming (45s idle or manual trigger)
     pub roam_enabled: bool,
@@ -282,6 +284,10 @@ pub struct MageEngineState {
     roam_flip_spring: Spring1D,
     /// Logical vertical offset (px at 96 DPI) from hotspot anchor down to bottom of feet
     pub feet_offset_y: f32,
+    /// True when the loaded skin includes side-profile walking frames (`walk_side_1.png` + `walk_side_2.png`)
+    pub has_side_walk_frames: bool,
+    pub has_side_walk_3: bool,
+    pub has_side_walk_4: bool,
 
     /// Shake-to-Find zoom + dizziness ("晕船啦~") & Screen-Edge high-speed crash squash ("咚！")
     pub dizzy_timer: f32,
@@ -298,12 +304,14 @@ pub struct MageEngineState {
     /// Camera viewfinder flash when `Ctrl+Alt+P` snaps a Non-Compliant ID Photo card to clipboard
     pub shutter_flash: f32,
 
-    /// Global typing cadence rhythm, 5-zone focus peeking & work/sleep care reminders
+    /// Global typing cadence rhythm, steady single-state focus peeking & work/sleep care reminders
     pub typing_active_timer: f32,
     pub peek_pose: PeekPose,
+    locked_typing_peek: Option<PeekPose>,
+    typing_lock_cursor: (i32, i32),
     pub last_click_pos: Option<(i32, i32)>,
     typing_beat_spring: Spring1D,
-    typing_key_accum: u32,
+    typing_nod_flip: bool,
     rice_drop_accum: u32,
     active_work_secs: f32,
     late_night_remind_timer: f32,
@@ -348,6 +356,10 @@ const STOMP_DURATION: f32 = 0.50;
 const THROW_DURATION: f32 = 0.92;
 const SILENCE_DURATION: f32 = 3.0;
 const ROAM_IDLE_THRESHOLD: f32 = 45.0;
+/// Automatic "服务器繁忙" triggers at most once every 5 minutes (300 seconds)
+pub const SERVER_BUSY_AUTO_COOLDOWN: f32 = 300.0;
+/// Logical horizontal travel per frame when walking side-profile along a window top border (4 frames = 52px full stride)
+const WALK_STRIDE_PX: f32 = 13.0;
 
 impl MageEngineState {
     pub fn new(layer_count: usize) -> Self {
@@ -409,17 +421,19 @@ impl MageEngineState {
             server_busy_cooldown: 0.0,
             server_busy_smoke_accum: 0.0,
             wait_cursor_secs: 0.0,
-            typing_burst_window: 0.0,
-            typing_burst_keys: 0,
             scroll_burst_window: 0.0,
             scroll_burst_notches: 0.0,
             click_burst_window: 0.0,
             click_burst_count: 0,
+            last_bonk_pos: None,
             roam_enabled: true,
             roam_state: RoamState::Attached,
             roam_manual_grace: 0.0,
             roam_flip_spring: Spring1D::new(1.0),
-            feet_offset_y: 111.0,
+            feet_offset_y: 118.0,
+            has_side_walk_frames: false,
+            has_side_walk_3: false,
+            has_side_walk_4: false,
             dizzy_timer: 0.0,
             dizzy_cooldown: 0.0,
             find_zoom_spring: Spring1D::new(1.0),
@@ -433,9 +447,11 @@ impl MageEngineState {
             shutter_flash: 0.0,
             typing_active_timer: 0.0,
             peek_pose: PeekPose::None,
+            locked_typing_peek: None,
+            typing_lock_cursor: (0, 0),
             last_click_pos: None,
             typing_beat_spring: Spring1D::new(0.0),
-            typing_key_accum: 0,
+            typing_nod_flip: false,
             rice_drop_accum: 0,
             active_work_secs: 0.0,
             late_night_remind_timer: 20.0,
@@ -547,7 +563,7 @@ impl MageEngineState {
         }
     }
 
-    /// Trigger DeepSeek signature `"⚠ 服务器繁忙，请稍后再试"` overload state!
+    /// Trigger DeepSeek signature `"⚠ 服务器繁忙，请稍后再试"` overload state (manual demo or auto)!
     pub fn trigger_server_busy(&mut self) {
         if self.server_busy_timer > 0.0
             || matches!(
@@ -557,8 +573,8 @@ impl MageEngineState {
         {
             return;
         }
-        self.server_busy_timer = 4.2;
-        self.server_busy_cooldown = 10.0;
+        self.server_busy_timer = 3.8;
+        self.server_busy_cooldown = SERVER_BUSY_AUTO_COOLDOWN;
         self.server_busy_smoke_accum = 0.25;
         self.squash_spring.impulse(-2.2);
         let bx = self.bowl_top_offset[0];
@@ -580,10 +596,16 @@ impl MageEngineState {
         }
     }
 
+    /// Automatic overload trigger strictly capped to once every 5 minutes (300s) and never during typing.
+    fn try_trigger_server_busy_auto(&mut self) {
+        if self.server_busy_cooldown <= 0.0 && self.typing_active_timer <= 0.0 {
+            self.trigger_server_busy();
+        }
+    }
+
     fn reboot_from_server_busy(&mut self) {
         self.server_busy_timer = 0.0;
         self.wait_cursor_secs = 0.0;
-        self.typing_burst_keys = 0;
         self.scroll_burst_notches = 0.0;
         self.click_burst_count = 0;
 
@@ -784,7 +806,8 @@ impl MageEngineState {
         self.merit_count = self.merit_count.wrapping_add(1);
         self.bonk_recorded_this_frame = true;
         self.bonk_rage_count = self.bonk_rage_count.saturating_add(1);
-        self.rage_decay_timer = 4.5;
+        // Short 1.2s rapid-tap window: normal everyday clicking never accumulates rage!
+        self.rage_decay_timer = 1.20;
         if self.bonk_rage_count >= 6 {
             self.bonk_shock_timer = 0.20;
         }
@@ -1458,64 +1481,69 @@ impl MageEngineState {
         self.wall_squash_x_spring.step(1.0, 310.0, 15.0, dt);
         self.wall_squash_y_spring.step(1.0, 310.0, 15.0, dt);
 
+        // Reset 10-hit bonk rage combo immediately if user moves the mouse away (only in-place rapid bonks build rage!)
+        if moved > 8.0 && matches!(self.rage_phase, RagePhase::Calm | RagePhase::PuffedAngry) {
+            self.bonk_rage_count = 0;
+            self.rage_decay_timer = 0.0;
+            self.rage_phase = RagePhase::Calm;
+        }
+
         // -----------------------------------------------------------------
-        // Feature 3.1: DeepSeek "⚠ 服务器繁忙，请稍后再试" Overload Detection
+        // Feature 3.1: DeepSeek "⚠ 服务器繁忙，请稍后再试" (max once per 5 min, NEVER during typing!)
         // -----------------------------------------------------------------
         if self.server_busy_cooldown > 0.0 {
             self.server_busy_cooldown = (self.server_busy_cooldown - dt).max(0.0);
         }
-        if self.os_cursor == OsCursorKind::Wait {
+        if self.os_cursor == OsCursorKind::Wait && self.typing_active_timer <= 0.0 {
             self.wait_cursor_secs += dt;
-            if self.wait_cursor_secs >= 2.0 && self.server_busy_cooldown <= 0.0 {
+            if self.wait_cursor_secs >= 2.5 {
                 self.wait_cursor_secs = 0.0;
-                self.trigger_server_busy();
+                self.try_trigger_server_busy_auto();
             }
         } else {
             self.wait_cursor_secs = (self.wait_cursor_secs - dt * 2.0).max(0.0);
         }
 
-        if input.keystrokes > 0 {
-            self.typing_burst_window = 2.0;
-            self.typing_burst_keys = self.typing_burst_keys.saturating_add(input.keystrokes);
-            if self.typing_burst_keys >= 24 && self.server_busy_cooldown <= 0.0 {
-                self.typing_burst_keys = 0;
-                self.trigger_server_busy();
-            }
-        } else if self.typing_burst_window > 0.0 {
-            self.typing_burst_window = (self.typing_burst_window - dt).max(0.0);
-            if self.typing_burst_window == 0.0 {
-                self.typing_burst_keys = 0;
-            }
-        }
-
-        if scrolled {
-            self.scroll_burst_window = 1.3;
-            self.scroll_burst_notches += input.scroll_delta.abs();
-            if self.scroll_burst_notches >= 14.0 && self.server_busy_cooldown <= 0.0 {
-                self.scroll_burst_notches = 0.0;
-                self.trigger_server_busy();
-            }
-        } else if self.scroll_burst_window > 0.0 {
+        // Fixed 1.1s scroll-burst window (does NOT extend infinitely on each notch)
+        if self.scroll_burst_window > 0.0 {
             self.scroll_burst_window = (self.scroll_burst_window - dt).max(0.0);
             if self.scroll_burst_window == 0.0 {
                 self.scroll_burst_notches = 0.0;
             }
         }
-
-        if left_pressed {
-            self.click_burst_window = 1.15;
-            self.click_burst_count += 1;
-            let non_muyu_overload = !self.muyu_mode && self.click_burst_count >= 9;
-            let silence_mash_overload =
-                self.rage_phase == RagePhase::Silenced && self.click_burst_count >= 5;
-            if (non_muyu_overload || silence_mash_overload) && self.server_busy_cooldown <= 0.0 {
-                self.click_burst_count = 0;
-                self.trigger_server_busy();
+        if scrolled {
+            if self.scroll_burst_window <= 0.0 {
+                self.scroll_burst_window = 1.1;
+                self.scroll_burst_notches = 0.0;
             }
-        } else if self.click_burst_window > 0.0 {
+            self.scroll_burst_notches += input.scroll_delta.abs();
+            if self.scroll_burst_notches >= 18.0 {
+                self.scroll_burst_notches = 0.0;
+                self.scroll_burst_window = 0.0;
+                self.try_trigger_server_busy_auto();
+            }
+        }
+
+        // Fixed 1.0s click-burst window
+        if self.click_burst_window > 0.0 {
             self.click_burst_window = (self.click_burst_window - dt).max(0.0);
             if self.click_burst_window == 0.0 {
                 self.click_burst_count = 0;
+            }
+        }
+        if left_pressed {
+            if self.click_burst_window <= 0.0 {
+                self.click_burst_window = 1.0;
+                self.click_burst_count = 0;
+            }
+            self.click_burst_count += 1;
+            let non_muyu_overload = !self.muyu_mode && self.click_burst_count >= 10;
+            let silence_mash_overload =
+                self.rage_phase == RagePhase::Silenced && self.click_burst_count >= 6;
+            if non_muyu_overload || silence_mash_overload {
+                self.click_burst_count = 0;
+                self.click_burst_window = 0.0;
+                self.try_trigger_server_busy_auto();
             }
         }
 
@@ -1601,83 +1629,71 @@ impl MageEngineState {
         );
 
         let typed = self.typing_react_enabled && input.keystrokes > 0;
+        if input.keystrokes > 0 {
+            // Typing ALWAYS resets idle_time so Fat Fish NEVER wanders off or falls asleep while you type!
+            self.idle_time = 0.0;
+        }
         if left_pressed {
             self.last_click_pos = Some((input.cursor_x, input.cursor_y));
         }
 
+        // Steady single-state typing mode: NO floating popup spam, NO server-busy, NO roaming!
         if typed {
-            self.typing_active_timer = 2.2;
-            self.typing_beat_spring
-                .impulse(if (self.typing_key_accum % 2) == 0 {
-                    85.0
+            self.typing_active_timer = 3.0;
+            self.typing_nod_flip = !self.typing_nod_flip;
+            if self.peek_pose == PeekPose::None {
+                self.typing_beat_spring.impulse(if self.typing_nod_flip {
+                    14.0
                 } else {
-                    -85.0
+                    -14.0
                 });
-            self.squash_spring.impulse(-1.0);
-            self.typing_key_accum = self.typing_key_accum.saturating_add(input.keystrokes);
+            }
             self.rice_drop_accum = self.rice_drop_accum.saturating_add(input.keystrokes);
 
-            if self.peek_pose == PeekPose::Up && self.rice_drop_accum >= 2 {
+            if self.peek_pose == PeekPose::Up && self.rice_drop_accum >= 3 {
                 self.rice_drop_accum = 0;
                 self.spawn_falling_rice_grains();
-            }
-
-            if self.typing_key_accum >= 10 {
-                self.typing_key_accum = 0;
-                let bx = self.bowl_top_offset[0];
-                let by = self.bowl_top_offset[1];
-                let sp = match self.app_context {
-                    AppContext::Coding => SPRITE_CODE_PLUS,
-                    AppContext::Chat => SPRITE_SLACK,
-                    _ => SPRITE_RICE,
-                };
-                let jitter = (self.next_rand_01() - 0.5) * 16.0;
-                self.push_particle(Particle {
-                    kind: ParticleKind::MeritText(sp),
-                    x: bx + jitter,
-                    y: by - 6.0,
-                    vx: jitter * 0.25,
-                    vy: -32.0,
-                    age: 0.0,
-                    max_age: 0.78,
-                    size: 1.0,
-                    rgba: [255, 255, 255, 255],
-                });
             }
         }
         if self.typing_active_timer > 0.0 {
             self.typing_active_timer = (self.typing_active_timer - dt).max(0.0);
         }
-        self.typing_beat_spring.step(0.0, 260.0, 15.0, dt);
+        self.typing_beat_spring.step(0.0, 220.0, 18.0, dt);
 
-        // Compute 5-zone directional peek pose relative to typing focus (in logical pixels)
+        // Steady typing peek pose (NO side-peek! Only Down above focus, Up below focus, or steady body_eat!)
         if self.typing_active_timer > 0.0
             && self.rage_phase == RagePhase::Calm
             && self.click_pulse <= 0.1
             && self.speed < 280.0
             && !self.is_detached_roaming()
         {
-            if let Some((fx, fy)) = input.focus_pos.or(self.last_click_pos) {
-                let rel_x = (fx - input.cursor_x) as f32 * inv_dpi;
-                let rel_y = (fy - input.cursor_y) as f32 * inv_dpi;
-                let dist = (rel_x * rel_x + rel_y * rel_y).sqrt();
-                if dist < 68.0 {
-                    self.peek_pose = PeekPose::None;
-                } else if rel_y > 55.0 && rel_x.abs() <= rel_y * 1.15 {
-                    self.peek_pose = PeekPose::Down;
-                } else if rel_y < -55.0 && rel_x.abs() <= (-rel_y) * 1.15 {
-                    self.peek_pose = PeekPose::Up;
-                } else if rel_x > 60.0 {
-                    self.peek_pose = PeekPose::SideRight;
-                } else if rel_x < -60.0 {
-                    self.peek_pose = PeekPose::SideLeft;
+            let cursor_shifted = {
+                let ddx = (input.cursor_x - self.typing_lock_cursor.0) as f32 * inv_dpi;
+                let ddy = (input.cursor_y - self.typing_lock_cursor.1) as f32 * inv_dpi;
+                (ddx * ddx + ddy * ddy).sqrt() > 24.0
+            };
+            if self.locked_typing_peek.is_none() || cursor_shifted {
+                let candidate = if input.os_cursor == OsCursorKind::IBeam {
+                    PeekPose::None
+                } else if let Some((fx, fy)) = input.focus_pos.or(self.last_click_pos) {
+                    let rel_x = (fx - input.cursor_x) as f32 * inv_dpi;
+                    let rel_y = (fy - input.cursor_y) as f32 * inv_dpi;
+                    if rel_y > 68.0 && rel_x.abs() <= rel_y * 1.15 {
+                        PeekPose::Down
+                    } else if rel_y < -68.0 && rel_x.abs() <= (-rel_y) * 1.15 {
+                        PeekPose::Up
+                    } else {
+                        PeekPose::None
+                    }
                 } else {
-                    self.peek_pose = PeekPose::None;
-                }
-            } else {
-                self.peek_pose = PeekPose::None;
+                    PeekPose::None
+                };
+                self.locked_typing_peek = Some(candidate);
+                self.typing_lock_cursor = (input.cursor_x, input.cursor_y);
             }
+            self.peek_pose = self.locked_typing_peek.unwrap_or(PeekPose::None);
         } else {
+            self.locked_typing_peek = None;
             self.peek_pose = PeekPose::None;
         }
 
@@ -1691,12 +1707,14 @@ impl MageEngineState {
             || left_pressed
             || right_pressed
             || middle_pressed
-            || scrolled;
+            || scrolled
+            || input.keystrokes > 0;
 
         match self.roam_state {
             RoamState::Attached => {
                 if self.roam_enabled
                     && self.idle_time >= ROAM_IDLE_THRESHOLD
+                    && self.typing_active_timer <= 0.0
                     && self.rage_phase == RagePhase::Calm
                     && self.server_busy_timer <= 0.0
                 {
@@ -1721,6 +1739,7 @@ impl MageEngineState {
                             x: target_x,
                             y: target_y,
                             dir: if self.next_rand_01() > 0.5 { 1.0 } else { -1.0 },
+                            walk_dist_px: 0.0,
                             phase_timer: 3.6,
                             sub_pose: RoamSubPose::Walk,
                         };
@@ -1739,6 +1758,7 @@ impl MageEngineState {
                 mut x,
                 mut y,
                 mut dir,
+                mut walk_dist_px,
                 mut phase_timer,
                 mut sub_pose,
             } => {
@@ -1753,8 +1773,18 @@ impl MageEngineState {
                         let target_y = surface_y as f32 - self.feet_offset_y * self.dpi_scale;
                         y += (target_y - y) * (1.0 - (-8.0 * dt).exp());
                         if sub_pose == RoamSubPose::Walk {
-                            let walk_spd = 52.0 * self.dpi_scale;
-                            x += dir * walk_spd * dt;
+                            // Discrete footstep cadence curve: surges smoothly through passing pose and plants cleanly on contact!
+                            let footstep_px = if self.has_side_walk_4 {
+                                WALK_STRIDE_PX * 2.0
+                            } else {
+                                WALK_STRIDE_PX
+                            };
+                            let stride_u = (walk_dist_px / footstep_px).fract();
+                            let cadence_mul =
+                                0.62 + 0.62 * (stride_u * std::f32::consts::PI).sin();
+                            let step_logical = 46.0 * cadence_mul * dt;
+                            walk_dist_px += step_logical;
+                            x += dir * step_logical * self.dpi_scale;
                             if x <= clamp_min {
                                 x = clamp_min;
                                 dir = 1.0;
@@ -1790,6 +1820,7 @@ impl MageEngineState {
                             x,
                             y,
                             dir,
+                            walk_dist_px,
                             phase_timer,
                             sub_pose,
                         };
@@ -1817,16 +1848,20 @@ impl MageEngineState {
             }
         }
 
-        if moved > 1.5 || left_pressed || right_pressed || scrolled || input.left_down || typed {
+        if moved > 1.5
+            || left_pressed
+            || right_pressed
+            || scrolled
+            || input.left_down
+            || input.keystrokes > 0
+        {
             if was_sleeping && !self.is_detached_roaming() {
                 self.startled_timer = 0.30;
                 self.squash_spring.impulse(-2.8);
                 self.wand_spring.impulse(-120.0);
                 self.trigger_bowl(0.65, 5.5);
             }
-            if moved > 1.5 || left_pressed || right_pressed || scrolled || input.left_down {
-                self.idle_time = 0.0;
-            }
+            self.idle_time = 0.0;
             self.active_work_secs += dt;
             if self.active_work_secs >= 50.0 * 60.0 {
                 self.active_work_secs = 0.0;
@@ -1985,6 +2020,17 @@ impl MageEngineState {
             } else if self.baby_whale_mode {
                 self.set_baby_whale(false);
             } else if self.muyu_mode {
+                if let Some((bx0, by0)) = self.last_bonk_pos {
+                    let bdx = (input.cursor_x - bx0) as f32 * inv_dpi;
+                    let bdy = (input.cursor_y - by0) as f32 * inv_dpi;
+                    if (bdx * bdx + bdy * bdy).sqrt() > 14.0
+                        && matches!(self.rage_phase, RagePhase::Calm | RagePhase::PuffedAngry)
+                    {
+                        self.bonk_rage_count = 0;
+                        self.rage_phase = RagePhase::Calm;
+                    }
+                }
+                self.last_bonk_pos = Some((input.cursor_x, input.cursor_y));
                 self.trigger_muyu_bonk();
             } else if self.combo_count >= 3 {
                 self.trigger_bowl(0.60, 5.2);
@@ -2007,6 +2053,17 @@ impl MageEngineState {
             } else if self.baby_whale_mode {
                 self.set_baby_whale(false);
             } else if self.muyu_mode {
+                if let Some((bx0, by0)) = self.last_bonk_pos {
+                    let bdx = (input.cursor_x - bx0) as f32 * inv_dpi;
+                    let bdy = (input.cursor_y - by0) as f32 * inv_dpi;
+                    if (bdx * bdx + bdy * bdy).sqrt() > 14.0
+                        && matches!(self.rage_phase, RagePhase::Calm | RagePhase::PuffedAngry)
+                    {
+                        self.bonk_rage_count = 0;
+                        self.rage_phase = RagePhase::Calm;
+                    }
+                }
+                self.last_bonk_pos = Some((input.cursor_x, input.cursor_y));
                 self.trigger_muyu_bonk();
             } else {
                 self.trigger_bowl(0.70, 5.0);
@@ -2172,9 +2229,18 @@ impl MageEngineState {
 
         let roam_walk_tilt = match self.roam_state {
             RoamState::PerchStroll {
+                walk_dist_px,
                 sub_pose: RoamSubPose::Walk,
                 ..
-            } => (self.time * 6.8).sin() * 2.6,
+            } if !self.has_side_walk_frames => {
+                let u = (walk_dist_px / WALK_STRIDE_PX).fract();
+                let step_sign = if ((walk_dist_px / WALK_STRIDE_PX) as usize) % 2 == 0 {
+                    1.0
+                } else {
+                    -1.0
+                };
+                step_sign * (u * std::f32::consts::PI).sin() * 2.4
+            }
             _ => 0.0,
         };
 
@@ -2416,7 +2482,10 @@ impl MageEngineState {
         }
 
         if self.typing_active_timer > 0.0 {
-            return &["loading", "laugh", "idle"];
+            if self.blink_remaining > 0.0 {
+                return &["blink"];
+            }
+            return &["idle", "loading"];
         }
         match self.schedule_alert {
             ScheduleAlert::LunchCountdown(_) | ScheduleAlert::OffWorkCountdown(_) => {
@@ -2522,8 +2591,36 @@ impl MageEngineState {
             }
             return Some(("sulk_back", false));
         }
-        if let RoamState::PerchStroll { dir, sub_pose, .. } = self.roam_state {
+        if let RoamState::PerchStroll {
+            dir,
+            walk_dist_px,
+            sub_pose,
+            ..
+        } = self.roam_state
+        {
             match sub_pose {
+                RoamSubPose::Walk if self.has_side_walk_frames => {
+                    let step_idx = (walk_dist_px / WALK_STRIDE_PX) as usize;
+                    let key = if self.has_side_walk_4 {
+                        match step_idx % 4 {
+                            0 => "walk_1",
+                            1 => "walk_2",
+                            2 => "walk_3",
+                            _ => "walk_4",
+                        }
+                    } else if self.has_side_walk_3 {
+                        match step_idx % 4 {
+                            0 => "walk_1",
+                            1 | 3 => "walk_3",
+                            _ => "walk_2",
+                        }
+                    } else if step_idx % 2 == 0 {
+                        "walk_1"
+                    } else {
+                        "walk_2"
+                    };
+                    return Some((key, dir > 0.0));
+                }
                 RoamSubPose::PeerDown => return Some(("down", false)),
                 RoamSubPose::CombHair => return Some(("idle_comb", dir > 0.0)),
                 _ => {}
@@ -2659,6 +2756,37 @@ impl MageEngineState {
                 opacity: 1.0,
             };
         }
+        if let RoamState::PerchStroll {
+            walk_dist_px,
+            sub_pose: RoamSubPose::Walk,
+            ..
+        } = self.roam_state
+        {
+            if self.has_side_walk_frames {
+                if self.has_side_walk_4 {
+                    // 4-frame dedicated walk sheet already bakes true passing-pose rise & planted sole baseline
+                    return LayerPose {
+                        dx: 0.0,
+                        dy: 0.0,
+                        angle_deg: 0.0,
+                        scale_x: zoom * wx,
+                        scale_y: zoom * wy,
+                        opacity: 1.0,
+                    };
+                }
+                let u = (walk_dist_px / WALK_STRIDE_PX).fract();
+                let step_lift = -(u * std::f32::consts::PI).sin() * 2.0;
+                let step_lean = (u * std::f32::consts::PI).sin() * 1.2;
+                return LayerPose {
+                    dx: 0.0,
+                    dy: step_lift,
+                    angle_deg: step_lean,
+                    scale_x: zoom * wx,
+                    scale_y: zoom * wy,
+                    opacity: 1.0,
+                };
+            }
+        }
         if matches!(
             self.roam_state,
             RoamState::PerchStroll {
@@ -2669,7 +2797,7 @@ impl MageEngineState {
             let breath_y = (self.time * 2.4).sin() * 1.6;
             return LayerPose {
                 dx: 0.0,
-                dy: 12.0 + breath_y,
+                dy: 18.0 + breath_y,
                 angle_deg: 0.0,
                 scale_x: zoom * wx,
                 scale_y: zoom * wy,
@@ -2729,16 +2857,16 @@ impl MageEngineState {
         };
         let breath_y = (self.time * breath_rate).sin() * breath_amp;
 
-        let roam_bob = if matches!(
-            self.roam_state,
+        let roam_bob = match self.roam_state {
             RoamState::PerchStroll {
+                walk_dist_px,
                 sub_pose: RoamSubPose::Walk,
                 ..
+            } => {
+                let u = (walk_dist_px / WALK_STRIDE_PX).fract();
+                -(u * std::f32::consts::PI).sin() * 3.2
             }
-        ) {
-            -((self.time * 6.8).sin().abs()) * 3.8
-        } else {
-            0.0
+            _ => 0.0,
         };
 
         let startled_hop = if self.startled_timer > 0.0 {
@@ -3042,5 +3170,91 @@ mod tests {
         }
         assert!(st.dizzy_timer > 0.5, "快速左右晃鼠标应触发晕船状态");
         assert_eq!(st.recommended_fps(60), 60);
+    }
+
+    #[test]
+    fn bonk_rage_resets_on_move_and_short_pause() {
+        let mut st = MageEngineState::new(6);
+        st.muyu_mode = true;
+        // 3 rapid in-place clicks -> rage count = 3
+        for _ in 0..3 {
+            let mut down = idle_input(400, 400);
+            down.left_down = true;
+            st.update(&down, &[], 0.016);
+            st.update(&idle_input(400, 400), &[], 0.016);
+        }
+        assert_eq!(st.bonk_rage_count, 3);
+
+        // Moving mouse >14px resets bonk_rage_count immediately!
+        st.update(&idle_input(440, 400), &[], 0.016);
+        assert_eq!(st.bonk_rage_count, 0, "移动鼠标应立即清零连击红温计数");
+
+        // Pause > 1.25s also resets bonk_rage_count
+        let mut down = idle_input(440, 400);
+        down.left_down = true;
+        st.update(&down, &[], 0.016);
+        assert_eq!(st.bonk_rage_count, 1);
+        for _ in 0..30 {
+            st.update(&idle_input(440, 400), &[], 0.05);
+        }
+        assert_eq!(st.bonk_rage_count, 0, "停顿超过 1.2s 应自动清零连击计数");
+    }
+
+    #[test]
+    fn typing_stays_steady_no_popups_no_side_peek_no_server_busy_and_resets_idle() {
+        let mut st = MageEngineState::new(6);
+        st.idle_time = 40.0;
+        let mut inp = idle_input(600, 300);
+        inp.focus_pos = Some((200, 300)); // far to the left -> previously triggered SideLeft
+        inp.keystrokes = 30; // heavy typing burst -> previously triggered ServerBusy & popups
+        st.update(&inp, &[], 0.016);
+
+        assert_eq!(st.idle_time, 0.0, "打字必须重置 idle_time，防止打字时跑去溜达");
+        assert_eq!(st.peek_pose, PeekPose::None, "横向同排打字不应再触发侧边探头");
+        assert_eq!(st.server_busy_timer, 0.0, "打字绝不能触发服务器繁忙");
+        assert!(
+            st.particles
+                .iter()
+                .all(|p| !matches!(p.kind, ParticleKind::MeritText(_))),
+            "打字期间不应刷屏飘出文字粒子"
+        );
+    }
+
+    #[test]
+    fn server_busy_auto_enforces_five_minute_cooldown_and_side_walk_alternates() {
+        let mut st = MageEngineState::new(6);
+        st.trigger_server_busy();
+        assert!(
+            st.server_busy_cooldown >= 299.0,
+            "服务器繁忙自动触发冷却必须至少 300 秒 (5 分钟)"
+        );
+
+        // Verify side-profile 4-frame walk cycle driven by horizontal travel & direction mirror
+        st.server_busy_timer = 0.0;
+        st.has_side_walk_frames = true;
+        st.has_side_walk_3 = true;
+        st.has_side_walk_4 = true;
+        st.set_environment(1.0, [0, 0, 1920, 1080], Some([100, 900, 200]));
+        for (idx, expected_key) in ["walk_1", "walk_2", "walk_3", "walk_4"].iter().enumerate() {
+            st.roam_state = RoamState::PerchStroll {
+                x: 300.0 + (idx as f32) * WALK_STRIDE_PX,
+                y: 82.0,
+                dir: 1.0,
+                walk_dist_px: (idx as f32 + 0.2) * WALK_STRIDE_PX,
+                phase_timer: 4.0,
+                sub_pose: RoamSubPose::Walk,
+            };
+            assert_eq!(st.active_peek_spec(), Some((*expected_key, true)));
+        }
+        // Walking left (`dir < 0.0`) disables horizontal flip (`flip_x == false`)
+        st.roam_state = RoamState::PerchStroll {
+            x: 300.0,
+            y: 82.0,
+            dir: -1.0,
+            walk_dist_px: 4.0 * WALK_STRIDE_PX + 1.0,
+            phase_timer: 4.0,
+            sub_pose: RoamSubPose::Walk,
+        };
+        assert_eq!(st.active_peek_spec(), Some(("walk_1", false)));
     }
 }
